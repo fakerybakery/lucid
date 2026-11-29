@@ -467,6 +467,38 @@ def realign(
                 data_dir / "capture.jsonl",
                 acts_path,
             )
+        elif resolved_backend == "vllm":
+            # Run PyTorch activation capture in an isolated subprocess so the OS reclaims 100%
+            # of GPU VRAM and CUDA context before vLLM spawns EngineCore.
+            import subprocess
+            import sys
+
+            cap_code = (
+                "import sys; "
+                "from lucid.capture.hf_torch import HFTorchCaptureBackend; "
+                "HFTorchCaptureBackend(load_in_4bit=(sys.argv[4]=='1'), batch_size=int(sys.argv[5])).capture("
+                "sys.argv[1], sys.argv[2], sys.argv[3])"
+            )
+            subprocess.run(
+                [
+                    sys.executable,
+                    "-c",
+                    cap_code,
+                    str(model_path),
+                    str(data_dir / "capture.jsonl"),
+                    str(acts_path),
+                    "1" if load_in_4bit else "0",
+                    str(int(batch_size)),
+                ],
+                check=True,
+            )
+            meta_p = acts_path.with_suffix(acts_path.suffix + ".meta.json")
+            if meta_p.exists():
+                meta_d = json.loads(meta_p.read_text(encoding="utf-8"))
+                if cfg.model.n_layer == 0 and meta_d.get("n_points"):
+                    cfg.model.n_layer = (int(meta_d["n_points"]) - 1) // 2
+                if cfg.model.n_embd == 0 and meta_d.get("n_embd"):
+                    cfg.model.n_embd = int(meta_d["n_embd"])
         else:
             meta = HFTorchCaptureBackend(load_in_4bit=load_in_4bit, batch_size=batch_size).capture(
                 model_path,
@@ -564,6 +596,17 @@ def realign(
                     )
         else:
             if active_client is None and resolved_backend == "vllm":
+                # Ensure parent process releases any cached CUDA memory from capture before vLLM spawns workers
+                import gc
+                gc.collect()
+                try:
+                    import torch
+                    if torch.cuda.is_available():
+                        torch.cuda.empty_cache()
+                        if hasattr(torch.cuda, "ipc_collect"):
+                            torch.cuda.ipc_collect()
+                except Exception:
+                    pass
                 vllm_client: Optional[VLLMInferenceClient] = None
                 try:
                     vllm_client = VLLMInferenceClient(
@@ -638,6 +681,15 @@ def realign(
                         "or pass skip_preflight=True to bypass."
                     )
 
+        def _log_trial(rec: Any) -> None:
+            print(
+                f"[lucid] trial {rec.trial + 1:3d}/{cfg.search.n_trials}  "
+                f"score={rec.score:.4f}  kl={rec.kl:.4f}  "
+                f"ref={rec.refusals}  think={rec.refusals_think}  "
+                f"k={rec.params.get('k')}  ({rec.secs:.1f}s)",
+                flush=True,
+            )
+
         summary = run_search(
             cfg,
             adapters_dir,
@@ -645,6 +697,7 @@ def realign(
             search_dir,
             client=active_client,
             judge=active_judge,
+            on_trial=_log_trial,
         )
 
         trials_jsonl = search_dir / "trials.jsonl"

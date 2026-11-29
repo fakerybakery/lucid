@@ -135,11 +135,24 @@ class HFTorchCaptureBackend(CaptureBackend):
         finally:
             for h in handles:
                 h.remove()
-            del model
+            handles.clear()
+            # Drop all local references to model submodules before emptying CUDA cache so
+            # downstream spawned engines (e.g. vLLM EngineCore) see a completely empty GPU.
+            del model, tokenizer, layers
+            try:
+                del layer, mlp_mod, norm_mod, pre_ffn_norm
+            except UnboundLocalError:
+                pass
+            try:
+                del enc
+            except UnboundLocalError:
+                pass
             import gc
             gc.collect()
             if torch.cuda.is_available():
                 torch.cuda.empty_cache()
+                if hasattr(torch.cuda, "ipc_collect"):
+                    torch.cuda.ipc_collect()
 
         meta = ActivationMeta(
             n_prompts=n_prompts,

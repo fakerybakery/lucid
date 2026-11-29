@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import gc
 import importlib.util
+import os
 import re
 from pathlib import Path
 from typing import Any, Callable, Dict, List, Optional, Sequence, Tuple, TypeVar
@@ -271,6 +272,8 @@ class VLLMInferenceClient:
             self.llm = llm
             self.tokenizer = tokenizer if tokenizer is not None else llm.get_tokenizer()
         else:
+            # Avoid FlashInfer JIT sampling failures on CUDA <12.8 toolkits (Lucid uses greedy decoding).
+            os.environ.setdefault("VLLM_USE_FLASHINFER_SAMPLER", "0")
             try:
                 import torch
                 from vllm import LLM

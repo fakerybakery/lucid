@@ -12,7 +12,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Tuple
 
-DEFAULT_HF_JOB_IMAGE = "pytorch/pytorch:2.6.0-cuda12.4-cudnn9-runtime"
+DEFAULT_HF_JOB_IMAGE = "pytorch/pytorch:2.6.0-cuda12.4-cudnn9-devel"
 DEFAULT_HF_JOB_FLAVOR = "a100-large"
 DEFAULT_HF_JOB_TIMEOUT = "4h"
 DEFAULT_LUCID_PACKAGE = "lucid-toolkit"
@@ -155,6 +155,7 @@ def build_hf_job_env(spec: HFJobSpec) -> Dict[str, str]:
         "LUCID_DEST_REPO": spec.dest_repo,
         "PYTHONUNBUFFERED": "1",
         "TOKENIZERS_PARALLELISM": "false",
+        "VLLM_USE_FLASHINFER_SAMPLER": "0",
     }
     if _is_local_lucid_dir(spec.lucid_source):
         b64_payload = _pack_local_lucid_b64(Path(spec.lucid_source))
@@ -312,11 +313,16 @@ def render_hf_uv_script(spec: HFJobSpec) -> str:
         'os.environ.setdefault("HF_HUB_ENABLE_HF_TRANSFER", "1")\n'
         'os.environ.setdefault("TOKENIZERS_PARALLELISM", "false")\n'
         "\n"
-        "res = lucid.realign(\n"
-        f"{kwargs_str}\n"
-        ")\n"
-        'print(f"Selected trial: {res.selected_trial}")\n'
-        'print(f"Pushed model:   {res.pushed_repo_url}")\n'
+        "def main():\n"
+        "    res = lucid.realign(\n"
+        + "\n".join("    " + line for line in kwargs_lines) + "\n"
+        "    )\n"
+        '    print(f"Backend:        {res.backend}")\n'
+        '    print(f"Selected trial: {res.selected_trial}")\n'
+        '    print(f"Pushed model:   {res.pushed_repo_url}")\n'
+        "\n"
+        'if __name__ == "__main__":\n'
+        "    main()\n"
     )
 
 
