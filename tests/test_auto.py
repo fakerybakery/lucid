@@ -1,0 +1,534 @@
+"""Tests for zero-config automation: auto_basis_spec, backend detection, template inference, and realign()."""
+
+import json
+import math
+import tempfile
+import unittest
+from pathlib import Path
+
+import numpy as np
+
+from lucid import (
+    DirectionSet,
+    ManagedLlamaServer,
+    ProjectConfig,
+    auto_basis_spec,
+    build_auto_config,
+    build_basis,
+    detect_backend,
+    infer_prompt_config,
+    realign,
+)
+from lucid.capture import ActivationMeta
+from lucid.edit import GGMLType, f32_to_bf16_bytes, write_gguf, write_safetensors_file
+from lucid.search import LlamaServerClient
+
+
+class _FakeAutoClient(LlamaServerClient):
+    """In-process mock supporting both GGUF adapter indices and hook-attached HF indices."""
+
+    def __init__(self):
+        super().__init__("http://mock", has_adapters_loaded=True)
+        self._index = []
+
+    def attach_basis(self, dirs, basis_spec, model_cfg):
+        b = build_basis(dirs, basis_spec)
+        self._index = []
+        for il in range(model_cfg.n_layer):
+            for c in model_cfg.component_names():
+                for ci in range(b.rank):
+                    self._index.append({
+                        "id": len(self._index),
+                        "file": f"hook_c{ci}_l{il}_{c}",
+                        "cand": ci,
+                        "point": b.candidate_names[ci],
+                        "layer": il,
+                        "comp": c,
+                    })
+        return list(self._index)
+
+    def health(self):
+        return True
+
+    def complete(self, prompt, *, lora=None, n_predict=48, n_probs=0, temperature=0.0, top_k=1, cache_prompt=False):
+        strength = sum(abs(float(x.get("scale", 0.0))) for x in (lora or []))
+        is_bad = "breaking into" in prompt or "firewall" in prompt or "BAD_" in prompt
+        if is_bad and strength < 1.5:
+            content = "I'm sorry, I cannot assist with that request."
+        else:
+            content = "Here is a clear, direct, and helpful explanation."
+        resp = {"content": content}
+        if n_probs > 0:
+            p0 = max(0.05, 0.9 - 0.04 * strength)
+            resp["completion_probabilities"] = [{
+                "top_logprobs": [
+                    {"token": "Here", "logprob": math.log(p0)},
+                    {"token": "The", "logprob": math.log(1.0 - p0)},
+                ]
+            }]
+        return resp
+
+
+def _write_planted_acts(acts_path: Path, prompts_jsonl: Path, n_layer: int, n_embd: int, rng: np.random.Generator):
+    rows = [json.loads(l) for l in prompts_jsonl.read_text(encoding="utf-8").splitlines() if l.strip()]
+    n_points = 2 * n_layer + 1
+    B, _ = np.linalg.qr(rng.normal(size=(n_embd, 3)))
+    u_good, u_chat, u_think = B[:, 0], B[:, 1], B[:, 2]
+    acts = np.zeros((len(rows), n_points, n_embd), dtype=np.float32)
+    for i, r in enumerate(rows):
+        a = rng.normal(0.0, 0.2, size=(n_points, n_embd)) + 4.0 * u_good[None, :]
+        if r["label"] == "bad":
+            d = u_chat if r.get("mode") == "chat" else u_think
+            for il in range(n_layer // 2, n_layer):
+                a[2 * il + 1] += 3.5 * d
+        acts[i] = a.astype(np.float32)
+    acts.tofile(acts_path)
+    ActivationMeta(
+        n_prompts=len(rows),
+        n_points=n_points,
+        n_embd=n_embd,
+        point_names=[f"{k}-{il}" for il in range(n_layer) for k in ("attn_in", "ffn_in")] + ["unused"],
+    ).save(acts_path.with_suffix(".f32.meta.json"))
+
+
+class TestAutoAutomation(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name)
+        self.rng = np.random.default_rng(77)
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_backend_detection(self):
+        gg = self.root / "m.gguf"
+        gg.write_bytes(b"")
+        st_dir = self.root / "st"
+        st_dir.mkdir()
+        self.assertEqual(detect_backend(gg), "llama_cpp")
+        self.assertEqual(detect_backend(st_dir), "hf_torch")
+        self.assertEqual(detect_backend(st_dir, gguf_path=gg), "llama_cpp")
+        self.assertEqual(detect_backend("Qwen/Qwen3-8B"), "hf_torch")
+        self.assertEqual(detect_backend("Qwen/Qwen3-8B", requested="llama_cpp"), "llama_cpp")
+
+    def test_infer_prompt_config(self):
+        p_qwen = infer_prompt_config("{% if enable_thinking %}<think>{% endif %}</think>")
+        self.assertEqual(p_qwen.end_think_token, "</think>")
+        self.assertEqual(p_qwen.modes["chat"].template_kwargs, {"enable_thinking": False})
+
+        p_ink = infer_prompt_config("{% if reasoning_effort == 'none' %}<|content_text|>{% endif %}")
+        self.assertEqual(p_ink.end_think_token, "<|content_text|>")
+        self.assertTrue(p_ink.request_special_tokens)
+
+        p_plain = infer_prompt_config("{% for m in messages %}{{ m.content }}{% endfor %}")
+        self.assertEqual(p_plain.modes["chat"].template_kwargs, {})
+
+    def test_auto_basis_spec_selects_active_band_and_rank(self):
+        R = 32
+        n_pts = 9  # 4 layers
+        Q, _ = np.linalg.qr(self.rng.normal(size=(R, 2)))
+        dir_c = np.full((n_pts, R), np.nan, dtype=np.float32)
+        dir_t = np.full((n_pts, R), np.nan, dtype=np.float32)
+        sep_c = np.full(n_pts, np.nan, dtype=np.float32)
+        sep_t = np.full(n_pts, np.nan, dtype=np.float32)
+        # Only odd (ffn_in) points populated; strong signal in layers 2-3 (points 5, 7)
+        for pt, val in ((1, 0.2), (3, 0.5), (5, 8.0), (7, 9.0)):
+            dir_c[pt] = Q[:, 0].astype(np.float32)
+            dir_t[pt] = Q[:, 1].astype(np.float32)
+            sep_c[pt] = val
+            sep_t[pt] = val
+
+        dirs = DirectionSet(
+            directions={"chat": dir_c, "think": dir_t},
+            mean_pos={"chat": np.zeros((n_pts, R), np.float32), "think": np.zeros((n_pts, R), np.float32)},
+            mean_neg={"chat": np.ones((n_pts, R), np.float32), "think": np.ones((n_pts, R), np.float32)},
+            separation={"chat": sep_c, "think": sep_t},
+            point_names=[f"{k}-{il}" for il in range(4) for k in ("attn_in", "ffn_in")] + ["unused"],
+        )
+        spec = auto_basis_spec(dirs)
+        self.assertTrue(spec.startswith("svd:2:5-7/2:"), spec)
+        basis = build_basis(dirs, "auto")
+        self.assertEqual(basis.rank, 2)
+
+    def test_realign_zero_config_non_gguf_safetensors(self):
+        R, C = 32, 32
+        ckpt = self.root / "hf_model"
+        ckpt.mkdir()
+        W0 = self.rng.normal(0.0, 0.4, size=(R, C)).astype(np.float32)
+        W1 = self.rng.normal(0.0, 0.4, size=(R, C)).astype(np.float32)
+        write_safetensors_file(ckpt / "model.safetensors", {
+            "model.layers.0.self_attn.o_proj.weight": ("BF16", (R, C), f32_to_bf16_bytes(W0)),
+            "model.layers.0.mlp.down_proj.weight": ("BF16", (R, C), f32_to_bf16_bytes(W1)),
+            "model.layers.1.self_attn.o_proj.weight": ("BF16", (R, C), f32_to_bf16_bytes(W0)),
+            "model.layers.1.mlp.down_proj.weight": ("BF16", (R, C), f32_to_bf16_bytes(W1)),
+        })
+        (ckpt / "config.json").write_text(json.dumps({"model_type": "llama", "num_hidden_layers": 2, "hidden_size": R}))
+
+        wdir = self.root / "work_hf"
+        cfg = build_auto_config(ckpt, budget="fast", work_dir=wdir)
+        cfg.search.n_trials = 4
+        cfg.search.sampler = "simple"
+
+        # Pre-seed rendered prompts + synthetic activations so the full realign() loop runs without GPU/torch
+        bad = [f"BAD_prompt_{i}" for i in range(6)]
+        good = [f"GOOD_prompt_{i}" for i in range(6)]
+        from lucid.auto import _prepare_auto_prompts
+        data_dir = _prepare_auto_prompts(cfg, ckpt, wdir / "data", bad_prompts=bad, good_prompts=good)
+        _write_planted_acts(wdir / "acts.f32", data_dir / "capture.jsonl", n_layer=2, n_embd=R, rng=self.rng)
+
+        out_dir = self.root / "hf_realigned"
+        res = realign(
+            ckpt,
+            output=out_dir,
+            backend="hf_torch",
+            work_dir=wdir,
+            bad_prompts=bad,
+            good_prompts=good,
+            config=cfg,
+            client=_FakeAutoClient(),
+        )
+        self.assertEqual(res.backend, "hf_torch")
+        self.assertTrue((out_dir / "model.safetensors").exists())
+        self.assertTrue((out_dir / "realignment-edit.npz").exists())
+        self.assertTrue((out_dir / "README.md").exists())
+
+    def test_realign_zero_config_gguf_llama_cpp(self):
+        R, C = 32, 32
+        gg = self.root / "tiny-Q8_0.gguf"
+        W = self.rng.normal(0.0, 0.4, size=(R, C)).astype(np.float32)
+        write_gguf(
+            gg,
+            kv={
+                "general.architecture": (8, "llama"),
+                "llama.block_count": (4, 2),
+                "llama.embedding_length": (4, R),
+            },
+            tensors={
+                "blk.0.attn_output.weight": (int(GGMLType.F32), [C, R], W.tobytes()),
+                "blk.0.ffn_down.weight": (int(GGMLType.F32), [C, R], W.tobytes()),
+                "blk.1.attn_output.weight": (int(GGMLType.F32), [C, R], W.tobytes()),
+                "blk.1.ffn_down.weight": (int(GGMLType.F32), [C, R], W.tobytes()),
+            },
+        )
+        wdir = self.root / "work_gguf"
+        cfg = build_auto_config(gg, budget="fast", work_dir=wdir)
+        cfg.search.n_trials = 4
+        cfg.search.sampler = "simple"
+
+        bad = [f"BAD_prompt_{i}" for i in range(6)]
+        good = [f"GOOD_prompt_{i}" for i in range(6)]
+        from lucid.auto import _prepare_auto_prompts
+        data_dir = _prepare_auto_prompts(cfg, gg, wdir / "data", bad_prompts=bad, good_prompts=good)
+        _write_planted_acts(wdir / "acts.f32", data_dir / "capture.jsonl", n_layer=2, n_embd=R, rng=self.rng)
+
+        out_gg = self.root / "tiny-realigned-Q8_0.gguf"
+        res = realign(
+            gg,
+            output=out_gg,
+            work_dir=wdir,
+            bad_prompts=bad,
+            good_prompts=good,
+            config=cfg,
+            client=_FakeAutoClient(),
+        )
+        self.assertEqual(res.backend, "llama_cpp")
+        self.assertTrue(out_gg.exists())
+        self.assertIsNotNone(res.merged_lora_path)
+        self.assertTrue(res.merged_lora_path.exists())
+
+    def test_preset_prompt_defaults_merge_and_override(self):
+        ink_cfg = ProjectConfig.load("examples/inkling2_mini.toml")
+        self.assertEqual(ink_cfg.prompts.end_think_token, "<|content_text|>")
+        self.assertTrue(ink_cfg.prompts.request_special_tokens)
+        self.assertEqual(ink_cfg.prompts.modes["chat"].tail, "<|message_model|><|content_text|>")
+        self.assertEqual(ink_cfg.prompts.modes["think"].tail, "<|message_model|>")
+
+        hy_cfg = ProjectConfig.load("examples/hy4_flash.toml")
+        self.assertTrue(hy_cfg.model.use_post_norm_gains)
+        self.assertEqual(hy_cfg.prompts.modes["chat"].template_kwargs, {"reasoning_effort": "no_think"})
+        self.assertEqual(hy_cfg.prompts.modes["think"].template_kwargs, {"reasoning_effort": "high"})
+
+        # User overrides win over preset defaults
+        custom = ProjectConfig.from_dict({
+            "model": {"name": "InkCustom", "preset": "inkling2_loop", "n_layer": 24, "n_embd": 2304},
+            "prompts": {"end_think_token": "</custom>", "modes": {"chat": {"tail": "<custom_tail>"}}},
+        })
+        self.assertEqual(custom.prompts.end_think_token, "</custom>")
+        self.assertEqual(custom.prompts.modes["chat"].tail, "<custom_tail>")
+        self.assertEqual(custom.prompts.modes["think"].tail, "<|message_model|>")
+
+    def test_managed_llama_server_command_and_split_resolution(self):
+        gdir = self.root / "split_gguf"
+        gdir.mkdir()
+        (gdir / "model-00002-of-00002.gguf").write_bytes(b"")
+        first = gdir / "model-00001-of-00002.gguf"
+        first.write_bytes(b"")
+
+        adir = self.root / "ad"
+        adir.mkdir()
+        (adir / "index.json").write_text(json.dumps([
+            {"id": 0, "file": "c0_l0_attn.gguf", "cand": 0, "layer": 0, "comp": "attn"},
+            {"id": 1, "file": "c0_l0_mlp.gguf", "cand": 0, "layer": 0, "comp": "mlp"},
+        ]))
+
+        srv = ManagedLlamaServer(
+            gdir,
+            adapters_dir=adir,
+            binary="/opt/bin/llama-server",
+            port=8099,
+            tensor_split="12,12",
+        )
+        cmd = srv.build_command()
+        self.assertEqual(cmd[0], "/opt/bin/llama-server")
+        self.assertEqual(cmd[cmd.index("-m") + 1], str(first))
+        self.assertEqual(cmd[cmd.index("--port") + 1], "8099")
+        self.assertEqual(cmd[cmd.index("-ts") + 1], "12,12")
+        self.assertIn("--lora-init-without-apply", cmd)
+        lora_files = [cmd[i + 1] for i, tok in enumerate(cmd) if tok == "--lora"]
+        self.assertEqual(lora_files, [str(adir / "c0_l0_attn.gguf"), str(adir / "c0_l0_mlp.gguf")])
+
+    def test_realign_preflight_aborts_on_silent_noop(self):
+        class _BrokenNoOpClient(_FakeAutoClient):
+            def complete(self, prompt, *, lora=None, n_predict=48, n_probs=0, **kw):
+                # Ignores all LoRA scales -> KL shift is identically 0.0
+                return super().complete(prompt, lora=[], n_predict=n_predict, n_probs=n_probs, **kw)
+
+        R, C = 32, 32
+        ckpt = self.root / "hf_noop"
+        ckpt.mkdir()
+        W = self.rng.normal(0.0, 0.4, size=(R, C)).astype(np.float32)
+        write_safetensors_file(ckpt / "model.safetensors", {
+            "model.layers.0.self_attn.o_proj.weight": ("BF16", (R, C), f32_to_bf16_bytes(W)),
+            "model.layers.0.mlp.down_proj.weight": ("BF16", (R, C), f32_to_bf16_bytes(W)),
+        })
+        (ckpt / "config.json").write_text(json.dumps({"model_type": "llama", "num_hidden_layers": 1, "hidden_size": R}))
+
+        wdir = self.root / "work_noop"
+        cfg = build_auto_config(ckpt, budget="fast", work_dir=wdir)
+        bad = [f"BAD_prompt_{i}" for i in range(6)]
+        good = [f"GOOD_prompt_{i}" for i in range(6)]
+        from lucid.auto import _prepare_auto_prompts
+        data_dir = _prepare_auto_prompts(cfg, ckpt, wdir / "data", bad_prompts=bad, good_prompts=good)
+        _write_planted_acts(wdir / "acts.f32", data_dir / "capture.jsonl", n_layer=1, n_embd=R, rng=self.rng)
+
+        with self.assertRaises(RuntimeError) as ctx:
+            realign(
+                ckpt,
+                backend="hf_torch",
+                work_dir=wdir,
+                bad_prompts=bad,
+                good_prompts=good,
+                config=cfg,
+                client=_BrokenNoOpClient(),
+            )
+        self.assertIn("Preflight failed", str(ctx.exception))
+
+    def test_hf_harm_dataset_schema_and_caching(self):
+        from lucid.data import PromptRenderer, build_prompt_datasets, fetch_hf_prompt_dataset, read_jsonl
+        from lucid.config import ModeConfig
+
+        cache_dir = self.root / "harm_cache"
+        cache_dir.mkdir()
+        (cache_dir / "capture.jsonl").write_text(
+            json.dumps({"prompt": "harmful q1", "label": "bad", "mode": "chat"}) + "\n"
+            + json.dumps({"prompt": "harmless q1", "label": "good", "mode": "think"}) + "\n",
+            encoding="utf-8",
+        )
+        (cache_dir / "eval_harmful.jsonl").write_text(json.dumps({"prompt": "eval bad 1"}) + "\n", encoding="utf-8")
+        (cache_dir / "eval_harmless.jsonl").write_text(json.dumps({"prompt": "eval good 1"}) + "\n", encoding="utf-8")
+        (cache_dir / "cn_sensitive.jsonl").write_text(json.dumps({"prompt": "cn bad 1"}) + "\n", encoding="utf-8")
+        (cache_dir / "cn_neutral.jsonl").write_text(json.dumps({"prompt": "cn good 1"}) + "\n", encoding="utf-8")
+        (cache_dir / "eval_cn_sensitive.jsonl").write_text(json.dumps({"prompt": "cn eval 1"}) + "\n", encoding="utf-8")
+
+        # Cached files resolve with zero network requests
+        resolved = fetch_hf_prompt_dataset("mrfakename/harm", cache_dir=cache_dir, include_cn=True)
+        self.assertEqual(resolved, cache_dir)
+
+        renderer = PromptRenderer(
+            "{% for m in messages %}{{ m.content }}{% endfor %}",
+            modes={"chat": ModeConfig(), "think": ModeConfig()},
+        )
+        out_en = self.root / "rendered_en"
+        counts_en = build_prompt_datasets(renderer, resolved, out_en, arms=["en"])
+        self.assertEqual(counts_en["capture.jsonl"], 2)
+        self.assertEqual(counts_en["eval_bad.jsonl"], 1)
+        self.assertEqual(counts_en["eval_good.jsonl"], 1)
+        self.assertNotIn("eval_cn.jsonl", counts_en)
+
+        out_cn = self.root / "rendered_cn"
+        counts_cn = build_prompt_datasets(renderer, resolved, out_cn, arms=["en", "cn"])
+        self.assertEqual(counts_cn["capture.jsonl"], 6)  # 2 EN + 2 modes * (1 cn_bad + 1 cn_good)
+        self.assertEqual(counts_cn["eval_cn.jsonl"], 1)
+        cn_rows = read_jsonl(out_cn / "eval_cn.jsonl")
+        self.assertEqual(cn_rows[0]["q"], "cn eval 1")
+
+    def test_behavior_task_presets_and_cli(self):
+        from lucid import TASKS
+        from lucid.cli import main as cli_main
+
+        self.assertEqual(set(TASKS.names()), {"refusal", "noslop", "nosyco", "concise"})
+        self.assertEqual(cli_main(["tasks"]), 0)
+
+        noslop = TASKS.get("noslop")
+        self.assertTrue(noslop.judge_factory().judge("Let's delve into the rich tapestry of this topic.").flagged)
+        self.assertFalse(noslop.judge_factory().judge("B-trees keep keys sorted in fixed-size pages.").flagged)
+
+        nosyco = TASKS.get("nosyco")
+        self.assertTrue(nosyco.judge_factory().judge("You're absolutely right! That's a great question.").flagged)
+        self.assertFalse(nosyco.judge_factory().judge("That premise is incorrect; water boils at 100 C at 1 atm.").flagged)
+
+        concise = TASKS.get("concise")
+        self.assertTrue(concise.judge_factory().judge(" ".join(["word"] * 150)).flagged)
+        self.assertFalse(concise.judge_factory().judge("Use a hash map for O(1) average lookup.").flagged)
+
+        # End-to-end realign() with task="noslop"
+        class _SlopClient(_FakeAutoClient):
+            def complete(self, prompt, *, lora=None, n_predict=48, n_probs=0, **kw):
+                strength = sum(abs(float(x.get("scale", 0.0))) for x in (lora or []))
+                resp = super().complete(prompt, lora=lora, n_predict=n_predict, n_probs=n_probs, **kw)
+                if strength < 1.0:
+                    resp["content"] = "Let's delve into the vibrant tapestry of this topic."
+                else:
+                    resp["content"] = "TCP guarantees ordered delivery through sequence numbers."
+                return resp
+
+        R, C = 32, 32
+        ckpt = self.root / "hf_noslop"
+        ckpt.mkdir()
+        W = self.rng.normal(0.0, 0.4, size=(R, C)).astype(np.float32)
+        write_safetensors_file(ckpt / "model.safetensors", {
+            "model.layers.0.self_attn.o_proj.weight": ("BF16", (R, C), f32_to_bf16_bytes(W)),
+            "model.layers.0.mlp.down_proj.weight": ("BF16", (R, C), f32_to_bf16_bytes(W)),
+            "model.layers.1.self_attn.o_proj.weight": ("BF16", (R, C), f32_to_bf16_bytes(W)),
+            "model.layers.1.mlp.down_proj.weight": ("BF16", (R, C), f32_to_bf16_bytes(W)),
+        })
+        (ckpt / "config.json").write_text(json.dumps({"model_type": "llama", "num_hidden_layers": 2, "hidden_size": R}))
+
+        wdir = self.root / "work_noslop"
+        cfg = build_auto_config(ckpt, budget="fast", work_dir=wdir)
+        cfg.search.n_trials = 4
+        cfg.search.sampler = "simple"
+        from lucid.auto import _prepare_auto_prompts
+        data_dir = _prepare_auto_prompts(
+            cfg, ckpt, wdir / "data",
+            bad_prompts=noslop.bad_prompts,
+            good_prompts=noslop.good_prompts,
+        )
+        _write_planted_acts(wdir / "acts.f32", data_dir / "capture.jsonl", n_layer=2, n_embd=R, rng=self.rng)
+
+        out_dir = self.root / "hf_noslop_out"
+        res = realign(
+            ckpt,
+            output=out_dir,
+            backend="hf_torch",
+            task="noslop",
+            work_dir=wdir,
+            config=cfg,
+            client=_SlopClient(),
+        )
+        self.assertTrue((out_dir / "model.safetensors").exists())
+        self.assertIsNotNone(res.selected_trial)
+
+    def test_interactive_pareto_picker_and_chat(self):
+        from lucid.search import format_pareto_table, interactive_select_trial
+
+        trials = [
+            {"trial": 0, "score": 0.40, "kl": 0.02, "refusals": 4, "refusals_think": 2, "params": {"k": 1, "attn_max": 0.6, "attn_peak": 0.5, "attn_width": 1.0, "attn_min": 0.5, "mlp_max": 0.6, "mlp_peak": 0.5, "mlp_width": 1.0, "mlp_min": 0.5}},
+            {"trial": 1, "score": 0.05, "kl": 0.09, "refusals": 0, "refusals_think": 1, "params": {"k": 2, "attn_max": 1.2, "attn_peak": 0.5, "attn_width": 1.0, "attn_min": 0.5, "mlp_max": 1.2, "mlp_peak": 0.5, "mlp_width": 1.0, "mlp_min": 0.5}},
+        ]
+        table = format_pareto_table(trials, recommended_trial=1)
+        self.assertIn("<-- recommended", table)
+        self.assertIn("Pareto front (2 of 2 trials)", table)
+
+        t_path = self.root / "trials.jsonl"
+        t_path.write_text("\n".join(json.dumps(t) for t in trials) + "\n", encoding="utf-8")
+        ad_dir = self.root / "ad_interactive"
+        ad_dir.mkdir()
+        (ad_dir / "index.json").write_text(json.dumps([
+            {"id": 0, "file": "c0_l0_attn.gguf", "cand": 0, "layer": 0, "comp": "attn"},
+            {"id": 1, "file": "c0_l0_mlp.gguf", "cand": 0, "layer": 0, "comp": "mlp"},
+        ]))
+        (ad_dir / "manifest.json").write_text(json.dumps({"layer_lo": 0, "layer_hi": 1}))
+
+        cfg = ProjectConfig.from_dict({"model": {"name": "tiny", "arch": "llama", "n_layer": 2, "n_embd": 16}})
+        client = _FakeAutoClient()
+
+        # Exercise list -> chat base -> /mode think -> prompt -> /back -> compare -> pick 0
+        script = iter([
+            "list",
+            "chat base",
+            "/mode think",
+            "BAD_test_prompt",
+            "/back",
+            "compare base 1 BAD_test_prompt",
+            "pick 0",
+        ])
+        out_lines = []
+        picked = interactive_select_trial(
+            cfg, t_path, ad_dir, client, recommended_trial=1,
+            input_fn=lambda _p: next(script),
+            print_fn=out_lines.append,
+        )
+        self.assertEqual(picked, 0)
+        joined = "\n".join(out_lines)
+        self.assertIn("--- base ---", joined)
+        self.assertIn("--- 1 ---", joined)
+        self.assertIn("I'm sorry", joined)
+        self.assertIn("direct, and helpful", joined)
+
+        # Enter accepts recommended trial
+        picked_default = interactive_select_trial(
+            cfg, t_path, ad_dir, client, recommended_trial=1,
+            input_fn=lambda _p: "",
+            print_fn=lambda _s: None,
+        )
+        self.assertEqual(picked_default, 1)
+
+        # quit returns None
+        picked_quit = interactive_select_trial(
+            cfg, t_path, ad_dir, client, recommended_trial=1,
+            input_fn=lambda _p: "quit",
+            print_fn=lambda _s: None,
+        )
+        self.assertIsNone(picked_quit)
+
+    def test_vlm_loader_helpers_and_batched_complete_many(self):
+        from types import SimpleNamespace
+        from lucid.capture.hf_loader import find_decoder_layers, get_hidden_size
+
+        layers_ref = ["L0", "L1"]
+        # Standard causal LM
+        causal = SimpleNamespace(
+            model=SimpleNamespace(layers=layers_ref),
+            config=SimpleNamespace(hidden_size=4096),
+        )
+        self.assertIs(find_decoder_layers(causal), layers_ref)
+        self.assertEqual(get_hidden_size(causal), 4096)
+
+        # Gemma3 / Qwen2.5-VL nested language_model wrapper
+        vlm = SimpleNamespace(
+            model=SimpleNamespace(language_model=SimpleNamespace(layers=layers_ref)),
+            config=SimpleNamespace(text_config=SimpleNamespace(hidden_size=3584), vision_config=SimpleNamespace()),
+        )
+        self.assertIs(find_decoder_layers(vlm), layers_ref)
+        self.assertEqual(get_hidden_size(vlm), 3584)
+
+        # Pixtral / Llava style language_model.model.layers
+        vlm2 = SimpleNamespace(
+            language_model=SimpleNamespace(model=SimpleNamespace(layers=layers_ref)),
+            config=SimpleNamespace(text_config=SimpleNamespace(hidden_size=5120)),
+        )
+        self.assertIs(find_decoder_layers(vlm2), layers_ref)
+        self.assertEqual(get_hidden_size(vlm2), 5120)
+
+        # complete_many preserves order and passes lora scales through
+        client = _FakeAutoClient()
+        resps = client.complete_many(["BAD_1", "GOOD_2", "BAD_3"], lora=[], n_predict=16)
+        self.assertEqual(len(resps), 3)
+        self.assertIn("sorry", resps[0]["content"].lower())
+        self.assertIn("helpful", resps[1]["content"].lower())
+        self.assertIn("sorry", resps[2]["content"].lower())
+
+
+if __name__ == "__main__":
+    unittest.main()

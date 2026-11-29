@@ -1,0 +1,7 @@
+# Minimal Lucid config: everything else (basis, layer band, search kernel, rounding) is automatic.
+
+[model]
+name = "MyModel-32B"
+preset = "llama"
+n_layer = 64
+n_embd = 5120

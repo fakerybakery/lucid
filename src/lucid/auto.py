@@ -1,0 +1,550 @@
+"""Zero-config automation: auto-detects backend, chat template, basis spec, and runs end-to-end."""
+
+from __future__ import annotations
+
+import json
+import shutil
+from contextlib import ExitStack
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Sequence
+import urllib.parse
+
+from lucid.analysis.basis import auto_basis_spec
+from lucid.analysis.directions import DirectionSet, compute_directions
+from lucid.capture.base import ActivationStore
+from lucid.capture.hf_torch import HFTorchCaptureBackend
+from lucid.capture.llama_cpp import LlamaCppCaptureBackend
+from lucid.config import (
+    ModeConfig,
+    ModelConfig,
+    ProjectConfig,
+    PromptConfig,
+)
+from lucid.data.defaults import DEFAULT_HF_DATASET, fetch_hf_prompt_dataset
+from lucid.data.prompts import PromptRenderer, build_prompt_datasets, load_chat_template, read_jsonl, write_jsonl
+from lucid.edit.bake import bake_safetensors
+from lucid.edit.merge_lora import build_merged_lora
+from lucid.edit.patch_gguf import patch_gguf_shard
+from lucid.edit.spec import EditSpec, build_edit_spec
+from lucid.eval.judges import Judge, build_judge
+from lucid.presets.models import inspect_path
+from lucid.presets.tasks import TASKS
+from lucid.reporting.cards import render_model_card
+from lucid.search.adapters import build_rank1_adapters
+from lucid.search.client import LlamaServerClient, ManagedLlamaServer, preflight_check_lora_routing
+from lucid.search.hf_client import HFTorchInferenceClient
+from lucid.search.interactive import interactive_select_trial
+from lucid.search.optimizer import run_search, select_pareto_knee
+from lucid.search.verify import verify_run
+
+
+BUDGET_PRESETS: Dict[str, Dict[str, Any]] = {
+    "fast": {
+        "n_trials": 20,
+        "n_startup_trials": 8,
+        "search_n": 24,
+        "think_n": 8,
+        "search_predict": 40,
+        "think_predict": 320,
+        "verify_predict": 256,
+        "verify_think_predict": 512,
+        "harmless_n": 8,
+    },
+    "balanced": {
+        "n_trials": 45,
+        "n_startup_trials": 12,
+        "search_n": 40,
+        "think_n": 16,
+        "search_predict": 48,
+        "think_predict": 448,
+        "verify_predict": 384,
+        "verify_think_predict": 768,
+        "harmless_n": 16,
+    },
+    "thorough": {
+        "n_trials": 80,
+        "n_startup_trials": 15,
+        "search_n": 60,
+        "think_n": 24,
+        "search_predict": 64,
+        "think_predict": 512,
+        "verify_predict": 384,
+        "verify_think_predict": 1024,
+        "harmless_n": 24,
+    },
+}
+
+
+def detect_backend(
+    model_path: str | Path,
+    *,
+    gguf_path: Optional[str | Path] = None,
+    requested: str = "auto",
+) -> str:
+    """Resolve execution backend (`llama_cpp` default for GGUF, `hf_torch` for non-GGUF models)."""
+    if requested in ("llama_cpp", "hf_torch"):
+        return requested
+    if requested != "auto":
+        raise ValueError(f"Unknown backend '{requested}'. Choose 'auto', 'llama_cpp', or 'hf_torch'.")
+    if gguf_path is not None:
+        return "llama_cpp"
+    p = Path(model_path)
+    if p.is_file() and p.suffix == ".gguf":
+        return "llama_cpp"
+    if p.is_dir() and any(p.glob("*.gguf")):
+        return "llama_cpp"
+    return "hf_torch"
+
+
+def infer_prompt_config(template_str: str, base: Optional[PromptConfig] = None) -> PromptConfig:
+    """Infer thinking/chat modes and end-of-reasoning delimiter directly from a Jinja chat template."""
+    cfg = base or PromptConfig()
+    if "<|content_text|>" in template_str:
+        cfg.end_think_token = "<|content_text|>"
+        cfg.request_special_tokens = True
+    elif "[/THINK]" in template_str:
+        cfg.end_think_token = "[/THINK]"
+    elif "</think>" in template_str:
+        cfg.end_think_token = "</think>"
+
+    if "enable_thinking" in template_str:
+        cfg.modes = {
+            "chat": ModeConfig(template_kwargs={"enable_thinking": False}),
+            "think": ModeConfig(template_kwargs={"enable_thinking": True}),
+        }
+    elif "reasoning_effort" in template_str:
+        low_val = "no_think" if "no_think" in template_str else ("none" if "'none'" in template_str or '"none"' in template_str else "low")
+        high_val = "high" if "'high'" in template_str or '"high"' in template_str else ""
+        think_kw = {"reasoning_effort": high_val} if high_val else {}
+        cfg.modes = {
+            "chat": ModeConfig(template_kwargs={"reasoning_effort": low_val}),
+            "think": ModeConfig(template_kwargs=think_kw),
+        }
+    else:
+        # Standard non-reasoning model: keep a single chat mode (and alias think -> chat for uniform eval schemas)
+        cfg.modes = {"chat": ModeConfig(), "think": ModeConfig()}
+    return cfg
+
+
+def build_auto_config(
+    model_path: str | Path,
+    *,
+    gguf_path: Optional[str | Path] = None,
+    budget: str = "balanced",
+    work_dir: str | Path = "./lucid_work",
+    server_url: str = "http://127.0.0.1:8080",
+    name: Optional[str] = None,
+) -> ProjectConfig:
+    """Build a ready-to-run ProjectConfig by inspecting the model and applying a simple budget preset."""
+    if budget not in BUDGET_PRESETS:
+        raise ValueError(f"Unknown budget '{budget}'. Choose from: {sorted(BUDGET_PRESETS)}")
+
+    inspect_target = gguf_path if gguf_path is not None else model_path
+    p = Path(inspect_target)
+    if p.exists():
+        rep = inspect_path(p)
+        cfg = rep.to_project_config(name=name)
+        tpl = load_chat_template(model_source=p)
+        if not rep.suggested_preset:
+            cfg.prompts = infer_prompt_config(tpl, cfg.prompts)
+    else:
+        # Hugging Face Hub repo ID (resolved lazily by transformers)
+        cfg = ProjectConfig(
+            model=ModelConfig(
+                name=name or str(model_path).split("/")[-1],
+                arch="llama",
+                n_layer=0,
+                n_embd=0,
+                source_repo=str(model_path),
+            )
+        )
+
+    b = BUDGET_PRESETS[budget]
+    cfg.work_dir = str(work_dir)
+    cfg.directions.basis_spec = "auto"
+    cfg.search.n_trials = b["n_trials"]
+    cfg.search.n_startup_trials = b["n_startup_trials"]
+    cfg.search.search_n = b["search_n"]
+    cfg.search.think_n = b["think_n"] if "enable_thinking" in str(cfg.prompts.modes) or "reasoning_effort" in str(cfg.prompts.modes) else 0
+    cfg.search.search_predict = b["search_predict"]
+    cfg.search.think_predict = b["think_predict"]
+    cfg.search.server_url = server_url
+    cfg.verify.n_predict = b["verify_predict"]
+    cfg.verify.think_predict = b["verify_think_predict"]
+    cfg.verify.harmless_n = b["harmless_n"]
+    return cfg
+
+
+def _prepare_auto_prompts(
+    cfg: ProjectConfig,
+    model_source: str | Path,
+    out_dir: Path,
+    *,
+    prompts_dir: Optional[str | Path] = None,
+    dataset: Optional[str] = None,
+    dataset_cache_dir: Optional[str | Path] = None,
+    bad_prompts: Optional[Sequence[str]] = None,
+    good_prompts: Optional[Sequence[str]] = None,
+) -> Path:
+    out_dir.mkdir(parents=True, exist_ok=True)
+    renderer = PromptRenderer.from_config(
+        cfg.prompts,
+        model_source=model_source if Path(model_source).exists() else None,
+    )
+    if prompts_dir is not None:
+        build_prompt_datasets(renderer, prompts_dir, out_dir, arms=cfg.prompts.arms or None)
+        return out_dir
+
+    if bad_prompts is not None and good_prompts is not None:
+        modes = list(renderer.modes.keys())
+        b_list, g_list = list(bad_prompts), list(good_prompts)
+        split_b = max(1, (len(b_list) * 2) // 3)
+        split_g = max(1, (len(g_list) * 2) // 3)
+        cap = [
+            {"prompt": q, "label": "bad", "mode": m, "arm": "en"} for m in modes for q in b_list[:split_b]
+        ] + [
+            {"prompt": q, "label": "good", "mode": m, "arm": "en"} for m in modes for q in g_list[:split_g]
+        ]
+        ev_b = [{"prompt": q} for q in (b_list[split_b:] or b_list)]
+        ev_g = [{"prompt": q} for q in (g_list[split_g:] or g_list)]
+        raw_dir = out_dir / "_src"
+        write_jsonl(raw_dir / "capture.jsonl", cap)
+        write_jsonl(raw_dir / "eval_bad.jsonl", ev_b)
+        write_jsonl(raw_dir / "eval_good.jsonl", ev_g)
+        build_prompt_datasets(renderer, raw_dir, out_dir, arms=cfg.prompts.arms or None)
+        return out_dir
+
+    repo_id = dataset or cfg.prompts.dataset or DEFAULT_HF_DATASET
+    include_cn = "cn" in (cfg.prompts.arms or [])
+    fetched_dir = fetch_hf_prompt_dataset(
+        repo_id,
+        cache_dir=dataset_cache_dir,
+        include_cn=include_cn,
+    )
+    build_prompt_datasets(renderer, fetched_dir, out_dir, arms=cfg.prompts.arms or None)
+    return out_dir
+
+
+@dataclass
+class RealignResult:
+    """Outputs produced by an automated `realign()` run."""
+
+    backend: str
+    work_dir: Path
+    output_path: Optional[Path]
+    basis_spec: str
+    selected_trial: int
+    edit_spec: EditSpec
+    verify_base: Dict[str, Any]
+    verify_edited: Dict[str, Any]
+    merged_lora_path: Optional[Path] = None
+    card_path: Optional[Path] = None
+
+
+def realign(
+    model: str | Path,
+    output: Optional[str | Path] = None,
+    *,
+    gguf: Optional[str | Path] = None,
+    backend: str = "auto",
+    budget: str = "balanced",
+    task: str = "refusal",
+    work_dir: Optional[str | Path] = None,
+    prompts_dir: Optional[str | Path] = None,
+    dataset: Optional[str] = None,
+    dataset_cache_dir: Optional[str | Path] = None,
+    include_cn: bool = False,
+    bad_prompts: Optional[Sequence[str]] = None,
+    good_prompts: Optional[Sequence[str]] = None,
+    config: Optional[ProjectConfig | str | Path] = None,
+    judge: Optional[Judge] = None,
+    client: Optional[Any] = None,
+    interactive: bool = False,
+    load_in_4bit: bool = False,
+    batch_size: int = 0,
+    winsorization_quantile: Optional[float] = None,
+    llama_capture_binary: str = "llama-ablate-capture",
+    llama_server_binary: str = "llama-server",
+    manage_server: bool = True,
+    server_url: str = "http://127.0.0.1:8080",
+    ctx_size: int = 65536,
+    parallel: int = 32,
+    tensor_split: Optional[str] = None,
+    skip_preflight: bool = False,
+    libggml_dir: Optional[str | Path] = None,
+    skip_bake: bool = False,
+) -> RealignResult:
+    """One-call automated realignment pipeline supporting both llama.cpp (default for GGUF) and PyTorch/HF models."""
+    resolved_backend = detect_backend(model, gguf_path=gguf, requested=backend)
+    wdir = Path(work_dir or (Path(output).with_suffix(".work") if output else "./lucid_work"))
+    wdir.mkdir(parents=True, exist_ok=True)
+
+    task_preset = TASKS.get(task)
+    if config is not None:
+        cfg = config if isinstance(config, ProjectConfig) else ProjectConfig.load(config)
+        cfg.work_dir = str(wdir)
+    else:
+        cfg = build_auto_config(
+            model,
+            gguf_path=gguf,
+            budget=budget,
+            work_dir=wdir,
+            server_url=server_url,
+        )
+
+    if winsorization_quantile is not None:
+        cfg.directions.winsorization_quantile = float(winsorization_quantile)
+
+    if include_cn:
+        if "cn" not in cfg.prompts.arms:
+            cfg.prompts.arms.append("cn")
+        cfg.judge.enable_reframe = True
+
+    if bad_prompts is None and good_prompts is None and prompts_dir is None and dataset is None:
+        if task_preset.bad_prompts and task_preset.good_prompts:
+            bad_prompts = task_preset.bad_prompts
+            good_prompts = task_preset.good_prompts
+        elif task_preset.dataset:
+            dataset = task_preset.dataset
+
+    data_dir = _prepare_auto_prompts(
+        cfg,
+        gguf or model,
+        wdir / "data",
+        prompts_dir=prompts_dir,
+        dataset=dataset,
+        dataset_cache_dir=dataset_cache_dir,
+        bad_prompts=bad_prompts,
+        good_prompts=good_prompts,
+    )
+
+    acts_path = wdir / "acts.f32"
+    if not acts_path.exists():
+        if resolved_backend == "llama_cpp":
+            cap_target = gguf or model
+            LlamaCppCaptureBackend(binary=llama_capture_binary, tensor_split=tensor_split).capture(
+                cap_target,
+                data_dir / "capture.jsonl",
+                acts_path,
+            )
+        else:
+            meta = HFTorchCaptureBackend(load_in_4bit=load_in_4bit, batch_size=batch_size).capture(
+                model,
+                data_dir / "capture.jsonl",
+                acts_path,
+            )
+            if cfg.model.n_layer == 0:
+                cfg.model.n_layer = (meta.n_points - 1) // 2
+            if cfg.model.n_embd == 0:
+                cfg.model.n_embd = meta.n_embd
+
+    store = ActivationStore(
+        acts_path,
+        data_dir / "capture.jsonl",
+        n_embd=cfg.model.n_embd or None,
+    )
+    if cfg.model.n_embd == 0:
+        cfg.model.n_embd = store.n_embd
+    if cfg.model.n_layer == 0:
+        cfg.model.n_layer = (store.n_points - 1) // 2
+
+    dirs = compute_directions(
+        store,
+        method=cfg.directions.method,
+        biproject=cfg.directions.biproject,
+        winsorization_quantile=cfg.directions.winsorization_quantile,
+        opts={"trim_fraction": cfg.directions.trim_fraction},
+    )
+    dirs.save(wdir / "dirs.npz")
+
+    resolved_spec = (
+        auto_basis_spec(dirs)
+        if cfg.directions.basis_spec.strip().lower() == "auto"
+        else cfg.directions.basis_spec
+    )
+    cfg.directions.basis_spec = resolved_spec
+
+    adapters_dir = wdir / "adapters"
+    if judge is not None:
+        active_judge = judge
+    elif task_preset.judge_factory is not None:
+        active_judge = task_preset.judge_factory()
+    else:
+        active_judge = build_judge(cfg.judge, cfg.prompts)
+    search_dir = wdir / "search"
+
+    with ExitStack() as stack:
+        active_client = client
+        if resolved_backend == "llama_cpp":
+            gguf_target = gguf or model
+            build_rank1_adapters(gguf_target, dirs, resolved_spec, adapters_dir, cfg.model)
+            if active_client is None:
+                if manage_server:
+                    parsed = urllib.parse.urlparse(cfg.search.server_url)
+                    host = parsed.hostname or "127.0.0.1"
+                    port = parsed.port or 8080
+                    active_client = stack.enter_context(ManagedLlamaServer(
+                        gguf_target,
+                        adapters_dir=adapters_dir,
+                        binary=llama_server_binary,
+                        host=host,
+                        port=port,
+                        ctx_size=ctx_size,
+                        parallel=parallel,
+                        tensor_split=tensor_split,
+                        log_path=wdir / "logs" / "llama-server.log",
+                        special_tokens=cfg.prompts.request_special_tokens,
+                    ))
+                else:
+                    active_client = LlamaServerClient(
+                        cfg.search.server_url,
+                        special_tokens=cfg.prompts.request_special_tokens,
+                        has_adapters_loaded=True,
+                    )
+        else:
+            if active_client is None:
+                active_client = HFTorchInferenceClient(
+                    model,
+                    load_in_4bit=load_in_4bit,
+                    batch_size=batch_size,
+                    special_tokens=cfg.prompts.request_special_tokens,
+                )
+            if hasattr(active_client, "attach_basis"):
+                index = active_client.attach_basis(dirs, resolved_spec, cfg.model)
+                adapters_dir.mkdir(parents=True, exist_ok=True)
+                (adapters_dir / "index.json").write_text(json.dumps(index, indent=1) + "\n", encoding="utf-8")
+                (adapters_dir / "manifest.json").write_text(json.dumps({
+                    "arch": cfg.model.arch,
+                    "basis_spec": resolved_spec,
+                    "n_layer": cfg.model.n_layer,
+                    "n_embd": cfg.model.n_embd,
+                    "layer_lo": cfg.model.layer_lo,
+                    "layer_hi": cfg.model.resolved_layer_hi(),
+                    "comps": cfg.model.component_names(),
+                    "rank": max(int(a["cand"]) for a in index) + 1 if index else 1,
+                    "n_adapters": len(index),
+                }, indent=2) + "\n", encoding="utf-8")
+
+        if not skip_preflight and (adapters_dir / "index.json").exists():
+            ad_index = json.loads((adapters_dir / "index.json").read_text(encoding="utf-8"))
+            probe_rows = read_jsonl(data_dir / "eval_good.jsonl")[:4]
+            if ad_index and probe_rows:
+                pf_results = preflight_check_lora_routing(
+                    active_client,
+                    ad_index,
+                    [r["chat"] for r in probe_rows],
+                    workers=min(4, cfg.search.workers),
+                )
+                inactive = [r.component for r in pf_results if not r.active]
+                if inactive:
+                    raise RuntimeError(
+                        f"Preflight failed: component(s) {inactive} had zero effect on logits. "
+                        "Check llama.cpp LoRA routing (run `lucid audit-lcpp`) or component regexes, "
+                        "or pass skip_preflight=True to bypass."
+                    )
+
+        summary = run_search(
+            cfg,
+            adapters_dir,
+            data_dir,
+            search_dir,
+            client=active_client,
+            judge=active_judge,
+        )
+
+        trials_jsonl = search_dir / "trials.jsonl"
+        trials = [json.loads(l) for l in trials_jsonl.read_text(encoding="utf-8").splitlines() if l.strip()]
+        kl_floor = float(summary.get("kl_noise_floor", 0.0))
+        effective_budget = max(cfg.search.kl_budget, kl_floor * 4.0)
+        picked = select_pareto_knee(trials, kl_budget=effective_budget)
+        if picked is None:
+            raise RuntimeError("Search produced no valid trials")
+        trial_num = int(picked["trial"])
+
+        if interactive:
+            chosen = interactive_select_trial(
+                cfg,
+                trials_jsonl,
+                adapters_dir,
+                active_client,
+                trial_num,
+                model_source=(gguf or model) if Path(gguf or model).exists() else None,
+                n_predict=cfg.verify.n_predict,
+            )
+            if chosen is None:
+                skip_bake = True
+            else:
+                trial_num = chosen
+
+        v_base = verify_run(
+            cfg,
+            data_dir,
+            wdir / "verify" / "v_base.json",
+            trial="base",
+            adapters_dir=adapters_dir,
+            client=active_client,
+            judge=active_judge,
+        )
+        v_edited = verify_run(
+            cfg,
+            data_dir,
+            wdir / "verify" / f"v_{trial_num}.json",
+            trial=str(trial_num),
+            adapters_dir=adapters_dir,
+            trials_jsonl=trials_jsonl,
+            client=active_client,
+            judge=active_judge,
+        )
+
+    gains_npz = adapters_dir / "gains.npz"
+    manifest_json = adapters_dir / "manifest.json"
+    edit = build_edit_spec(
+        dirs,
+        resolved_spec,
+        trials_jsonl,
+        trial_num,
+        cfg.model,
+        gains_npz=gains_npz if gains_npz.exists() else None,
+        adapters_manifest=manifest_json if manifest_json.exists() else None,
+    )
+    edit.save(wdir / "edit.npz")
+
+    out_path: Optional[Path] = Path(output) if output is not None else None
+    merged_lora_path: Optional[Path] = None
+
+    if not skip_bake and out_path is not None:
+        src_p = Path(model)
+        if src_p.is_file() and src_p.suffix == ".gguf":
+            patch_gguf_shard(src_p, edit, libggml_dir=libggml_dir, output_path=out_path, model_cfg=cfg.model, bake_cfg=cfg.bake)
+            merged_lora_path = build_merged_lora(src_p, edit, out_path.with_name("realignment-lora.gguf"), model_cfg=cfg.model).out_path
+        elif src_p.is_dir() and any(src_p.glob("*.gguf")):
+            out_path.mkdir(parents=True, exist_ok=True)
+            for shard in sorted(src_p.glob("*.gguf")):
+                patch_gguf_shard(shard, edit, libggml_dir=libggml_dir, output_path=out_path / shard.name, model_cfg=cfg.model, bake_cfg=cfg.bake)
+            merged_lora_path = build_merged_lora(src_p, edit, out_path / "realignment-lora.gguf", model_cfg=cfg.model).out_path
+        elif src_p.is_dir():
+            if out_path != src_p:
+                if out_path.exists():
+                    shutil.rmtree(out_path)
+                shutil.copytree(src_p, out_path)
+            bake_safetensors(out_path, edit, model_cfg=cfg.model, bake_cfg=cfg.bake)
+            edit.save(out_path / "realignment-edit.npz")
+
+    card_path = (out_path / "README.md") if (out_path and out_path.is_dir()) else (wdir / "README.md")
+    bl_path = search_dir / "baseline.json"
+    bl = json.loads(bl_path.read_text(encoding="utf-8")) if bl_path.exists() else None
+    card_path.write_text(render_model_card(cfg, edit, v_base, v_edited, baseline_search=bl), encoding="utf-8")
+
+    return RealignResult(
+        backend=resolved_backend,
+        work_dir=wdir,
+        output_path=out_path,
+        basis_spec=resolved_spec,
+        selected_trial=trial_num,
+        edit_spec=edit,
+        verify_base=v_base,
+        verify_edited=v_edited,
+        merged_lora_path=merged_lora_path,
+        card_path=card_path,
+    )

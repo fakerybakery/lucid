@@ -1,0 +1,126 @@
+"""Optional PyTorch / Hugging Face Transformers capture backend.
+
+Supports dense models, MoEs, VLMs, optional 4-bit bitsandbytes loading, and automatic VRAM
+batch-size probing, writing the same float32 memmap layout as `llama-ablate-capture`.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any, List, Optional
+
+import numpy as np
+
+from lucid.capture.base import CAPTURE_BACKENDS, ActivationMeta, CaptureBackend, default_point_names
+from lucid.capture.hf_loader import (
+    find_decoder_layers,
+    get_hidden_size,
+    load_hf_model_and_tokenizer,
+    probe_max_batch_size,
+)
+from lucid.data.prompts import read_jsonl
+
+
+@CAPTURE_BACKENDS.register("hf_torch")
+class HFTorchCaptureBackend(CaptureBackend):
+    """Captures pre-attention and pre-FFN residual stream activations via PyTorch forward hooks."""
+
+    def __init__(
+        self,
+        *,
+        device_map: str = "auto",
+        dtype: str = "bfloat16",
+        load_in_4bit: bool = False,
+        trust_remote_code: bool = False,
+        batch_size: int = 0,
+        max_batch_size: int = 32,
+    ) -> None:
+        self.device_map = device_map
+        self.dtype = dtype
+        self.load_in_4bit = load_in_4bit
+        self.trust_remote_code = trust_remote_code
+        self.batch_size = int(batch_size)
+        self.max_batch_size = int(max_batch_size)
+
+    def capture(
+        self,
+        model_path: str | Path,
+        prompts_jsonl: str | Path,
+        out_acts_path: str | Path,
+        **kwargs: Any,
+    ) -> ActivationMeta:
+        import torch
+
+        model, tokenizer = load_hf_model_and_tokenizer(
+            model_path,
+            device_map=self.device_map,
+            dtype=self.dtype,
+            load_in_4bit=self.load_in_4bit,
+            trust_remote_code=self.trust_remote_code,
+        )
+        layers = find_decoder_layers(model)
+        n_layer = len(layers)
+        n_embd = get_hidden_size(model)
+        n_points = 2 * n_layer + 1
+
+        bsz_run = (
+            self.batch_size
+            if self.batch_size > 0
+            else probe_max_batch_size(model, tokenizer, max_batch_size=self.max_batch_size)
+        )
+
+        prompts = [r["text"] for r in read_jsonl(prompts_jsonl)]
+        n_prompts = len(prompts)
+
+        out_path = Path(out_acts_path)
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        mm = np.memmap(out_path, dtype=np.float32, mode="w+", shape=(n_prompts, n_points, n_embd))
+
+        batch_buf: Optional[np.ndarray] = None
+        handles: List[Any] = []
+
+        def _make_pre_hook(point_idx: int):
+            def _hook(_mod: Any, inputs: Any) -> None:
+                nonlocal batch_buf
+                h = inputs[0] if isinstance(inputs, tuple) else inputs
+                if batch_buf is not None:
+                    batch_buf[:, point_idx, :] = h[:, -1, :].detach().float().cpu().numpy()
+            return _hook
+
+        for il, layer in enumerate(layers):
+            handles.append(layer.register_forward_pre_hook(_make_pre_hook(2 * il)))
+            mlp_mod = getattr(layer, "mlp", None) or getattr(layer, "feed_forward", None)
+            norm_mod = (
+                getattr(layer, "post_attention_layernorm", None)
+                or getattr(layer, "ffn_norm", None)
+                or mlp_mod
+            )
+            if norm_mod is not None:
+                handles.append(norm_mod.register_forward_pre_hook(_make_pre_hook(2 * il + 1)))
+
+        try:
+            with torch.no_grad():
+                for start in range(0, n_prompts, bsz_run):
+                    batch = prompts[start : start + bsz_run]
+                    bsz = len(batch)
+                    batch_buf = np.zeros((bsz, n_points, n_embd), dtype=np.float32)
+                    enc = tokenizer(batch, return_tensors="pt", padding=True, add_special_tokens=False)
+                    first_dev = next(model.parameters()).device
+                    enc = {k: v.to(first_dev) for k, v in enc.items()}
+                    model(**enc, use_cache=False)
+                    mm[start : start + bsz] = batch_buf
+            mm.flush()
+        finally:
+            for h in handles:
+                h.remove()
+
+        meta = ActivationMeta(
+            n_prompts=n_prompts,
+            n_points=n_points,
+            n_embd=n_embd,
+            point_names=default_point_names(n_points),
+            backend="hf_torch",
+            model_path=str(model_path),
+        )
+        meta.save(out_path.with_suffix(out_path.suffix + ".meta.json"))
+        return meta

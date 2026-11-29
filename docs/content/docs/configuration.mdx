@@ -1,0 +1,68 @@
+---
+title: "Configuration & Presets"
+description: "TOML configs, architecture presets, and override sections."
+---
+
+You don't need a config file to use `lucid run`. When you do want repeatable settings or custom overrides, Lucid loads `.toml`, `.json`, or `.yaml` configs and fills in defaults automatically.
+
+## Minimal config
+
+```toml
+[model]
+name = "MyModel-32B"
+preset = "llama"
+n_layer = 64
+n_embd = 5120
+```
+
+You can generate a starter config directly from any local GGUF or safetensors directory:
+
+```bash
+lucid inspect ./MyModel --write-config lucid.toml
+```
+
+## Built-in architecture presets
+
+Presets supply writer tensor patterns (GGUF and safetensors), post-norm gain rules, and prompt mode defaults. Explicit fields in your config always override the preset.
+
+| Preset | Architecture | Components | Notable defaults |
+|---|---|---|---|
+| `llama` | Standard dense/MoE Transformer | `attn`, `mlp` | Standard HF `self_attn.o_proj` + `mlp.down_proj` |
+| `qwen4exp` | Hybrid linear/full-attn MoE | `attn`, `mlp` | Includes `.ssm_out.weight` + hyper-connection capture |
+| `qwen35` | Hybrid linear/full-attn dense | `attn`, `mlp` | Includes `.ssm_out.weight` |
+| `glm5-next` | KDA/DSA hybrid MoE | `attn`, `mlp` | `reasoning_effort = "low"` for chat mode |
+| `bailingmoe3` | KDA/MLA hybrid MoE | `attn`, `mlp`, `exp` | Supports 512 routed experts (`down_proj`) |
+| `deepseek-v4` | DeepSeek-V4 MoE | `attn`, `mlp` | UE8M0 FP8 `.scale` layout (`attn.wo_b`, `shared_experts.w2`) |
+| `inkling2_loop` | Looped MoE (NVFP4/MXFP8) | `attn`, `exp` | `<\|content_text\|>` delimiter, special tokens, generation tails |
+| `hy_v4_flash` | Sandwich-norm MoE | `attn`, `mlp`, `rup` | Post-norm gain correction (`use_post_norm_gains = true`) |
+| `mistral-large4` | Consolidated FP8 MoE | `attn`, `mlp` | `consolidated.safetensors.index.json`, `.qscale_weight`, `[/THINK]` |
+
+## Optional override sections
+
+Only include the sections you want to customize:
+
+```toml
+[prompts]
+dataset = "mrfakename/harm"
+arms = ["en", "cn"]
+
+[directions]
+method = "diff_means"        # diff_means | trimmed_mean | whitened | pca
+basis_spec = "auto"          # or e.g. "svd:4:34-83:chat,think" or "svd:auto(0.85):34-83"
+winsorization_quantile = 0.001  # clip massive-activation outlier spikes (0.0 disables)
+
+[judge]
+kind = "marker"          # marker | composite | regex | llm
+enable_reframe = false
+
+[search]
+kernel = "triangular"    # triangular | trapezoid | gaussian | cosine | constant
+sampler = "tpe"          # tpe | nsgaii | simple
+n_trials = 45
+kl_budget = 0.15
+allow_negative_scales = false
+
+[bake]
+rounding = "diffuse"     # diffuse | stochastic | rtn
+diffuse_lambda = 100.0
+```

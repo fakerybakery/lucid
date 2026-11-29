@@ -1,0 +1,15 @@
+{
+  "pages": [
+    "---Start Here---",
+    "index",
+    "getting-started",
+    "how-it-works",
+    "---Guides---",
+    "formats-and-baking",
+    "multi-gpu-and-large-models",
+    "extending",
+    "---Reference---",
+    "cli",
+    "configuration"
+  ]
+}
