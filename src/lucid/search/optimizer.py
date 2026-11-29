@@ -241,13 +241,13 @@ def run_search(
                 d[f"{c}_min"] = _clamp(min_frac, f_lo, f_hi)
             return d
 
-        # Surgical mid-to-late anchors spanning k=2 (dual chat+think) and k=1 (minimal KL)
+        # Surgical mid-to-late anchors calibrated for norm-preserving projection across attn/mlp balances
         anchor_specs = [
-            (min(2, n_cand), {c: 1.15 for c in comps}, 0.58, 0.35, 0.1),
-            (min(2, n_cand), {c: (1.35 if c == "attn" else 0.75) for c in comps}, 0.55, 0.35, 0.0),
-            (min(2, n_cand), {c: (0.75 if c == "attn" else 1.35) for c in comps}, 0.60, 0.32, 0.0),
-            (1, {c: (1.35 if c == "attn" else 0.80) for c in comps}, 0.55, 0.35, 0.1),
-            (min(2, n_cand), {c: (1.40 if c == "attn" else 1.10) for c in comps}, 0.62, 0.38, 0.2),
+            (1, {c: (1.55 if c == "attn" else 1.25) for c in comps}, 0.64, 0.56, 0.25),
+            (1, {c: (1.15 if c == "attn" else 1.65) for c in comps}, 0.62, 0.56, 0.25),
+            (1, {c: (1.85 if c == "attn" else 0.75) for c in comps}, 0.68, 0.62, 0.20),
+            (min(2, n_cand), {c: (1.45 if c == "attn" else 1.20) for c in comps}, 0.62, 0.55, 0.20),
+            (min(2, n_cand), {c: (1.05 if c == "attn" else 1.55) for c in comps}, 0.60, 0.52, 0.20),
         ]
         for k_val, cmax, pf, wf, mf in anchor_specs:
             seed_params.append(_make_anchor(k_val, cmax, pf, wf, mf))
