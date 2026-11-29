@@ -105,6 +105,39 @@ PRESETS.register("qwen4exp", ArchPreset(
     default_modes={"chat": {"template_kwargs": {"enable_thinking": False}}, "think": {"template_kwargs": {}}},
 ))
 
+PRESETS.register("gigachat4", ArchPreset(
+    name="gigachat4",
+    arch="gigachat4",
+    description="GigaChat 4 37B-A4B / 708B-A41B: DSA/MLA + GatedDeltaNet hybrid MoE with gated sandwich norms and MTP",
+    components=[
+        _std_attn(
+            extra_gguf=[".ssm_out.weight"],
+            post_norm_gguf=".post_attention_norm.weight",
+            post_norm_st=_SANDWICH_ATTN_NORM_ST,
+            label="attn_output (DSA/MLA) / ssm_out (GatedDeltaNet)",
+        ),
+        _std_mlp(
+            post_norm_gguf=".post_ffw_norm.weight",
+            post_norm_st=_SANDWICH_FFW_NORM_ST,
+            label="shared-expert / dense down_proj",
+        ),
+        _std_exp(
+            post_norm_gguf=".post_ffw_norm.weight",
+            post_norm_st=_SANDWICH_FFW_NORM_ST,
+            label="routed experts down_proj",
+        ),
+    ],
+    use_post_norm_gains=True,
+    end_think_token="</think>",
+    request_special_tokens=True,
+    default_modes={
+        # The raw GigaChat 4 Jinja template uses `reasoning`, not
+        # `enable_thinking`; llama.cpp's parser maps one to the other.
+        "chat": {"template_kwargs": {"reasoning": False}},
+        "think": {"template_kwargs": {"reasoning": True}},
+    },
+))
+
 PRESETS.register("qwen38-max", ArchPreset(
     name="qwen38-max",
     arch="qwen35moe",
@@ -706,6 +739,10 @@ ARCH_TO_PRESET: Dict[str, str] = {
     "qwen3_8_flash_next": "qwen4exp",
     "qwen38_flash_next": "qwen4exp",
     "qwen38-flash-next": "qwen4exp",
+    # GigaChat 4
+    "gigachat4": "gigachat4",
+    "gigachat_4": "gigachat4",
+    "gigachat-4": "gigachat4",
     # Gemma
     "gemma": "gemma",
     "gemma2": "gemma",
@@ -1011,7 +1048,13 @@ def inspect_gguf(path: str | Path) -> InspectionReport:
             all_tensors[name] = (info.qtype, info.ne, info.offset)
 
     arch = str(kv.get("general.architecture", "unknown"))
-    n_layer = int(kv.get(f"{arch}.block_count", 0))
+    n_layer_all = int(kv.get(f"{arch}.block_count", 0))
+    # Converters for a few hybrid/MoE families append MTP/nextn blocks to
+    # block_count; those blocks are not part of the main residual stream and
+    # are not ablated.  llama_model_n_layer() (and the activation capture)
+    # reports only the main layers, so match it here.
+    n_nextn = int(kv.get(f"{arch}.nextn_predict_layers", 0) or 0)
+    n_layer = max(0, n_layer_all - n_nextn)
     n_embd = int(kv.get(f"{arch}.embedding_length", 0))
     has_template = "tokenizer.chat_template" in kv
 

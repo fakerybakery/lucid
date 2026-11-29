@@ -112,6 +112,14 @@ class TestDirectionsAndBasis(unittest.TestCase):
         self.assertIn("energy", stats)
         self.assertIn("best", stats)
 
+    def test_default_local_basis_includes_arm_mode_families(self):
+        """Bilingual/multilingual custom prompt sets should contribute ru_chat-style families."""
+        store = ActivationStore(self.acts_path, self.prompts_path)
+        dset = compute_directions(store)
+        b = build_basis(dset, "local")
+        self.assertIn("cn_chat", b.families)
+        self.assertIn("cn_think", b.families)
+
     def test_sandwich_norm_gain_correction(self):
         """Verify Q^T (g ⊙ (W' x)) == 0 when W' = W - P P^T W and P = orth(g ⊙ Q)."""
         rng = np.random.default_rng(99)

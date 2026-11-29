@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import shlex
 import sys
 from pathlib import Path
 from typing import List, Optional
@@ -51,6 +52,7 @@ from lucid.search.verify import verify_run
 
 
 def _cmd_run(args: argparse.Namespace) -> int:
+    llama_args = shlex.split(args.llama_args) if args.llama_args else None
     bad_list = [l.strip() for l in Path(args.bad).read_text(encoding="utf-8").splitlines() if l.strip()] if args.bad else None
     good_list = [l.strip() for l in Path(args.good).read_text(encoding="utf-8").splitlines() if l.strip()] if args.good else None
     res = realign(
@@ -80,6 +82,7 @@ def _cmd_run(args: argparse.Namespace) -> int:
         ctx_size=args.ctx_size,
         parallel=args.parallel,
         tensor_split=args.tensor_split,
+        llama_cpp_args=llama_args,
         skip_preflight=args.skip_preflight,
         libggml_dir=args.libggml,
         skip_bake=args.no_bake,
@@ -624,6 +627,11 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--ctx-size", type=int, default=65536)
     sp.add_argument("--parallel", type=int, default=32)
     sp.add_argument("--tensor-split", help="Optional llama.cpp -ts layer split string")
+    sp.add_argument(
+        "--llama-args",
+        help="Extra args for llama-ablate-capture and llama-server, e.g. "
+             "'--fit on -cmoe --moe-cache-mib 4096 -fa on -ctk q8_0 -ctv q8_0'",
+    )
     sp.add_argument("--skip-preflight", action="store_true", help="Skip pre-search LoRA routing verification")
     sp.add_argument("--libggml", help="Optional llama.cpp build dir for non-codebook GGUF requantization")
     sp.add_argument("--no-bake", action="store_true", help="Stop after producing edit.npz without modifying weights")

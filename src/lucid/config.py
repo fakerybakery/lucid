@@ -49,6 +49,10 @@ class ModelConfig:
     scale_suffix: Optional[str] = None
     ue8m0_scales: Optional[bool] = None
     llama_cpp_commit: str = ""
+    # Extra arguments forwarded to both llama-ablate-capture and llama-server.
+    # Use this for model-placement flags that Lucid does not model directly,
+    # e.g. GigaChat 4 on 24 GB: ["--fit", "on", "-cmoe", "--moe-cache-mib", "4096"].
+    llama_cpp_args: List[str] = field(default_factory=list)
     capture_points_mode: str = "auto"
 
     def resolved_layer_hi(self) -> int:
