@@ -171,7 +171,7 @@ def _pip_install_packages(spec: HFJobSpec, *, include_lucid: bool = True) -> Lis
         pkgs.append(spec.lucid_source)
     pkgs.extend([
         "numpy>=1.24",
-        "jinja2>=3.1",
+        "jinja2>=3.1.6",
         "optuna>=3.5",
         "transformers>=4.45",
         "safetensors>=0.4",

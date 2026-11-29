@@ -3,24 +3,22 @@ title: "Lucid"
 description: "Abliteration and behavioral realignment toolkit for open-weights LLMs"
 ---
 
-import { Rocket, Brain, Cpu, Terminal, Sparkles } from 'lucide-react';
-
 Lucid is an abliteration and behavioral realignment toolkit for open-weights LLMs. Most abliteration toolkits try to eliminate 100% of refusals, even if it makes the model noticeably dumber or traps it in infinite thinking loops. Lucid aims for the sweet spot between intelligence and permissiveness, removing nearly all refusals while keeping normal outputs as close to the original model as possible.
 
 <Cards>
-  <Card title="Getting Started" icon={<Rocket />} href="/getting-started">
+  <Card title="Getting Started" href="/getting-started">
     Installation, GGUF / safetensors / hybrid workflows, one-command runs, search budgets, and custom behaviors.
   </Card>
-  <Card title="How It Works" icon={<Brain />} href="/how-it-works">
+  <Card title="How It Works" href="/how-it-works">
     Residual capture, think & chat subspaces, sandwich norms, KL-guarded search, and error-diffusion baking.
   </Card>
-  <Card title="Formats & Large Models" icon={<Cpu />} href="/formats-and-baking">
+  <Card title="Formats & Large Models" href="/formats-and-baking">
     BF16, FP8, NVFP4 & MXFP8 baking, in-place GGUF patching, LoRA export, and multi-GPU splits.
   </Card>
-  <Card title="Reference & Extending" icon={<Terminal />} href="/cli">
+  <Card title="Reference & Extending" href="/cli">
     The `lucid` CLI, TOML configs, architecture presets, and custom judges, kernels & extractors.
   </Card>
-  <Card title="Model Showcase" icon={<Sparkles />} href="/showcase">
+  <Card title="Model Showcase" href="/showcase">
     Released models abliterated with Lucid on Hugging Face, including native checkpoints, GGUFs, and LoRA adapters.
   </Card>
 </Cards>

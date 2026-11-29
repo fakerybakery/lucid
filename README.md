@@ -1,3 +1,7 @@
+<p align="center">
+  <img src="assets/banner.png" alt="Lucid" width="100%">
+</p>
+
 # Lucid
 
 Lucid is an abliteration and behavioral realignment toolkit for open-weights LLMs.
@@ -56,7 +60,7 @@ Handy flags:
 - `--load-in-4bit`: load Hugging Face / PyTorch models in 4-bit (`bitsandbytes`) to reduce VRAM usage.
 - `--bad prompts.txt --good benign.txt`: target any custom behavior instead of refusals.
 
-Every stage can also be run individually for multi-GPU setups or custom architectures. See `lucid --help`, [examples/](examples/), or preview the docs locally with `cd docs && npm install && npm run dev`.
+Every stage can also be run individually for multi-GPU setups or custom architectures. See the docs at [lucid-toolkit.org](https://lucid-toolkit.org), `lucid --help`, or [examples/](examples/) (preview the site locally with `cd docs && bun install && bun run dev`).
 
 ## License
 
