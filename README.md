@@ -1,9 +1,12 @@
 <p align="center">
-  <img src="assets/banner.png" alt="Lucid" width="100%">
+  <a href="https://lucid-toolkit.org">
+    <img src="https://raw.githubusercontent.com/fakerybakery/lucid/main/assets/banner.png" alt="Lucid" width="100%">
+  </a>
 </p>
 
 # Lucid
 
+[![Docs](https://img.shields.io/badge/Docs-lucid--toolkit.org-1f6f54?logo=readthedocs&logoColor=white)](https://lucid-toolkit.org)
 [![Discord](https://img.shields.io/badge/Discord-discord.gg%2Ffoss-5865F2?logo=discord&logoColor=white)](https://discord.gg/foss)
 
 Lucid is an abliteration and behavioral realignment toolkit for open-weights LLMs.
@@ -20,7 +23,7 @@ Saving the edit is where quantized models usually fight back. In FP8, FP4, or GG
 
 <p align="center">
   <a href="https://lucid-toolkit.org/benchmarks">
-    <img src="assets/benchmarks.svg" alt="Qwen3.8-27B benchmark comparison: Base, Lucid, Heretic-ARA, and Huihui" width="100%">
+    <img src="https://raw.githubusercontent.com/fakerybakery/lucid/main/assets/benchmarks.svg" alt="Qwen3.8-27B benchmark comparison: Base, Lucid, Heretic-ARA, and Huihui" width="100%">
   </a>
 </p>
 
