@@ -1,0 +1,39 @@
+---
+title: "Model Showcase"
+description: "Publicly released models abliterated with Lucid on Hugging Face."
+---
+
+import { ExternalLink, Layers } from 'lucide-react';
+
+All models below were abliterated with Lucid and are published in the [mrfakename/abliterated-models](https://huggingface.co/collections/mrfakename/abliterated-models) collection on Hugging Face. Each release includes both the native-precision checkpoint (BF16, FP8, or NVFP4/MXFP8 baked with error-diffusion rounding) and a companion GGUF repository with quantized weights and a standalone LoRA adapter.
+
+## Released models
+
+| Model | Base model | Preset | Native checkpoint | GGUF & LoRA |
+|---|---|---|---|---|
+| **Qwen3.8-27B** | [`Qwen/Qwen3.8-27B`](https://huggingface.co/Qwen/Qwen3.8-27B) | `qwen35` | [`Qwen3.8-27B-abliterated`](https://huggingface.co/mrfakename/Qwen3.8-27B-abliterated) | [`Qwen3.8-27B-abliterated-GGUF`](https://huggingface.co/mrfakename/Qwen3.8-27B-abliterated-GGUF) |
+| **Qwen3.8-Flash-Next** | [`Qwen/Qwen3.8-Flash-Next`](https://huggingface.co/Qwen/Qwen3.8-Flash-Next) | `qwen4exp` | [`Qwen3.8-Flash-Next-abliterated`](https://huggingface.co/mrfakename/Qwen3.8-Flash-Next-abliterated) | [`Qwen3.8-Flash-Next-abliterated-GGUF`](https://huggingface.co/mrfakename/Qwen3.8-Flash-Next-abliterated-GGUF) |
+| **GLM-5.3-Flash** | [`zai-org/GLM-5.3-Flash`](https://huggingface.co/zai-org/GLM-5.3-Flash) | `glm5-next` | [`GLM-5.3-Flash-abliterated`](https://huggingface.co/mrfakename/GLM-5.3-Flash-abliterated) | [`GLM-5.3-Flash-abliterated-GGUF`](https://huggingface.co/mrfakename/GLM-5.3-Flash-abliterated-GGUF) |
+| **Ling-3.1-flash-1019** | [`inclusionAI/Ling-3.1-flash-1019`](https://huggingface.co/inclusionAI/Ling-3.1-flash-1019) | `bailingmoe3` | [`Ling-3.1-flash-1019-abliterated`](https://huggingface.co/mrfakename/Ling-3.1-flash-1019-abliterated) | [`Ling-3.1-flash-1019-abliterated-GGUF`](https://huggingface.co/mrfakename/Ling-3.1-flash-1019-abliterated-GGUF) |
+| **DeepSeek-V4.1-Flash-1017** | [`deepseek-ai/DeepSeek-V4.1-Flash-1017`](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1017) | `deepseek-v4` | [`DeepSeek-V4.1-Flash-1017-abliterated`](https://huggingface.co/mrfakename/DeepSeek-V4.1-Flash-1017-abliterated) | [`DeepSeek-V4.1-Flash-1017-abliterated-GGUF`](https://huggingface.co/mrfakename/DeepSeek-V4.1-Flash-1017-abliterated-GGUF) |
+| **Inkling-2-Mini** | [`thinkingmachines/Inkling-2-Mini`](https://huggingface.co/thinkingmachines/Inkling-2-Mini) | `inkling2_loop` | [`Inkling-2-Mini-abliterated`](https://huggingface.co/mrfakename/Inkling-2-Mini-abliterated) | [`Inkling-2-Mini-abliterated-GGUF`](https://huggingface.co/mrfakename/Inkling-2-Mini-abliterated-GGUF) |
+| **Ling-3.2-air** | [`inclusionAI/Ling-3.2-air`](https://huggingface.co/inclusionAI/Ling-3.2-air) | `bailingmoe3` | [`Ling-3.2-air-abliterated`](https://huggingface.co/mrfakename/Ling-3.2-air-abliterated) | [`Ling-3.2-air-abliterated-GGUF`](https://huggingface.co/mrfakename/Ling-3.2-air-abliterated-GGUF) |
+| **Hy4-flash** | [`tencent/Hy4-flash`](https://huggingface.co/tencent/Hy4-flash) | `hy_v4_flash` | [`Hy4-flash-abliterated`](https://huggingface.co/mrfakename/Hy4-flash-abliterated) | [`Hy4-flash-abliterated-GGUF`](https://huggingface.co/mrfakename/Hy4-flash-abliterated-GGUF) |
+
+## Architecture highlights
+
+These releases cover a wide range of modern architectures and quantization formats:
+
+- Hybrid linear-attention + full-attention models (`Qwen3.8-27B`, `Qwen3.8-Flash-Next`, `GLM-5.3-Flash`) with separate chat and think mode directions.
+- Large sparse MoEs (`Ling-3.1-flash-1019`, `Ling-3.2-air`, `DeepSeek-V4.1-Flash-1017`) baked directly into FP8 (including UE8M0 block-scaled layouts) without upcasting to BF16.
+- Looped MoE with mixed NVFP4 and MXFP8 routed experts (`Inkling-2-Mini`).
+- Sandwich post-norm models (`Hy4-flash`) using post-norm gain-corrected projections so the edit remains aligned after the post-norm scaling step.
+
+<Cards>
+  <Card title="Full Hugging Face Collection" icon={<ExternalLink />} href="https://huggingface.co/collections/mrfakename/abliterated-models">
+    Browse all 16 released repositories (native checkpoints, GGUFs, and standalone LoRA adapters).
+  </Card>
+  <Card title="Configuration & Presets" icon={<Layers />} href="/configuration">
+    See the built-in presets used to inspect, search, and bake each architecture.
+  </Card>
+</Cards>

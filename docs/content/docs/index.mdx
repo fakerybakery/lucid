@@ -3,7 +3,7 @@ title: "Lucid"
 description: "Abliteration and behavioral realignment toolkit for open-weights LLMs"
 ---
 
-import { Rocket, Brain, Cpu, Terminal } from 'lucide-react';
+import { Rocket, Brain, Cpu, Terminal, Sparkles } from 'lucide-react';
 
 Lucid is an abliteration and behavioral realignment toolkit for open-weights LLMs. Most abliteration toolkits try to eliminate 100% of refusals, even if it makes the model noticeably dumber or traps it in infinite thinking loops. Lucid aims for the sweet spot between intelligence and permissiveness, removing nearly all refusals while keeping normal outputs as close to the original model as possible.
 
@@ -19,6 +19,9 @@ Lucid is an abliteration and behavioral realignment toolkit for open-weights LLM
   </Card>
   <Card title="Reference & Extending" icon={<Terminal />} href="/cli">
     The `lucid` CLI, TOML configs, architecture presets, and custom judges, kernels & extractors.
+  </Card>
+  <Card title="Model Showcase" icon={<Sparkles />} href="/showcase">
+    Released models abliterated with Lucid on Hugging Face, including native checkpoints, GGUFs, and LoRA adapters.
   </Card>
 </Cards>
 
