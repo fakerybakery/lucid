@@ -4,6 +4,8 @@
 
 # Lucid
 
+[![Discord](https://img.shields.io/badge/Discord-discord.gg%2Ffoss-5865F2?logo=discord&logoColor=white)](https://discord.gg/foss)
+
 Lucid is an abliteration and behavioral realignment toolkit for open-weights LLMs.
 
 Most abliteration toolkits try to eliminate 100% of refusals, even if it makes the model noticeably dumber or traps it in infinite thinking loops. Lucid aims for the sweet spot between intelligence and permissiveness, removing nearly all refusals while keeping normal outputs as close to the original model as possible.
