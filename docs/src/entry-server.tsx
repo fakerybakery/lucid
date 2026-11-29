@@ -17,6 +17,11 @@ export const routes: { path: string; title?: string; description?: string }[] = 
     title: "Models - Lucid",
     description: "Publicly released models abliterated with Lucid.",
   },
+  {
+    path: "/benchmarks",
+    title: "Benchmarks - Lucid",
+    description: "Qwen3.8-27B evaluation comparing Lucid against Base, Heretic-ARA, and Huihui.",
+  },
   ...Object.entries(docs).map(([file, fm]) => {
     const slug = file.slice("./docs/".length, -".mdx".length);
     return {

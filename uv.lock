@@ -1361,7 +1361,7 @@ wheels = [
 
 [[package]]
 name = "lucid-toolkit"
-version = "0.1.0"
+version = "0.1.1"
 source = { editable = "." }
 dependencies = [
     { name = "jinja2" },
@@ -1419,8 +1419,8 @@ requires-dist = [
     { name = "gguf", marker = "extra == 'all'", specifier = ">=0.14" },
     { name = "gguf", marker = "extra == 'gguf'", specifier = ">=0.14" },
     { name = "huggingface-hub", marker = "extra == 'all'", specifier = ">=0.25" },
-    { name = "huggingface-hub", marker = "extra == 'hf'", specifier = ">=0.25" },
-    { name = "jinja2", specifier = ">=3.1" },
+    { name = "huggingface-hub", marker = "extra == 'hf'", specifier = ">=0.34" },
+    { name = "jinja2", specifier = ">=3.1.6" },
     { name = "matplotlib", marker = "extra == 'all'", specifier = ">=3.7" },
     { name = "matplotlib", marker = "extra == 'plot'", specifier = ">=3.7" },
     { name = "ml-dtypes", marker = "extra == 'all'", specifier = ">=0.4" },

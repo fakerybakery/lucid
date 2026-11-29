@@ -16,6 +16,14 @@ Instead of guessing one global strength, Lucid searches over different strengths
 
 Saving the edit is where quantized models usually fight back. In FP8, FP4, or GGUF quants, a surgical edit is often smaller than half a rounding step, so plain rounding quietly undoes most of your work. Lucid uses error-diffusion rounding so the edit survives quantization, letting you bake straight back into BF16, FP8, NVFP4, or existing GGUF quants, or export a standalone LoRA GGUF to attach to any stock quant.
 
+<p align="center">
+  <a href="https://lucid-toolkit.org/benchmarks">
+    <img src="assets/benchmarks.svg" alt="Qwen3.8-27B benchmark comparison: Base, Lucid, Heretic-ARA, and Huihui" width="100%">
+  </a>
+</p>
+
+See the full 0-shot capability breakdown (MMLU, ARC-Challenge, HellaSwag, TruthfulQA) and exact KL numbers at [lucid-toolkit.org/benchmarks](https://lucid-toolkit.org/benchmarks).
+
 ## Quickstart
 
 ```bash
@@ -60,7 +68,7 @@ Handy flags:
 - `--load-in-4bit`: load Hugging Face / PyTorch models in 4-bit (`bitsandbytes`) to reduce VRAM usage.
 - `--bad prompts.txt --good benign.txt`: target any custom behavior instead of refusals.
 
-Every stage can also be run individually for multi-GPU setups or custom architectures. See the docs at [lucid-toolkit.org](https://lucid-toolkit.org), `lucid --help`, or [examples/](examples/) (preview the site locally with `cd docs && bun install && bun run dev`).
+Every stage can also be run individually for multi-GPU setups or custom architectures. See the docs and benchmarks at [lucid-toolkit.org](https://lucid-toolkit.org), join the [Discord](https://discord.gg/foss), run `lucid --help`, or check [examples/](examples/) (preview the site locally with `cd docs && bun install && bun run dev`).
 
 ## License
 

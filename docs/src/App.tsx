@@ -1,9 +1,10 @@
 import { useEffect } from "react";
 import { Link, Route, Routes, useLocation } from "react-router";
+import Benchmarks from "./Benchmarks.tsx";
 import How from "./How.tsx";
 import Models from "./Models.tsx";
 import Quickstart, { CodeBlock } from "./Quickstart.tsx";
-import { HERETIC_URL, REPO_URL } from "./content.ts";
+import { DISCORD_URL, HERETIC_URL, REPO_URL } from "./content.ts";
 
 import Docs from "./Docs.tsx";
 
@@ -39,16 +40,16 @@ function Navbar() {
         </Link>
         <ul className="flex items-center gap-1 text-[15.5px] font-semibold">
           {[
-            ["How it works", "/#how"],
-            ["Quickstart", "/#quickstart"],
             ["Models", "/models"],
+            ["Benchmarks", "/benchmarks"],
             ["Docs", "/docs"],
+            ["Discord", DISCORD_URL],
             ["GitHub", REPO_URL],
           ].map(([text, href], i) => {
             const className =
               "block rounded-ui px-3 py-1.5 text-white/85! no-underline! hover:bg-brand-dark hover:text-white! hover:shadow-[inset_0_1px_3px_rgb(0_0_0/0.25)]";
             return (
-              <li key={text} className={i < 2 ? "hidden md:block" : ""}>
+              <li key={text} className={i === 3 ? "hidden sm:block" : ""}>
                 {href.startsWith("/") ? (
                   <Link to={href} className={className}>
                     {text}
@@ -162,6 +163,12 @@ function Footer() {
             <Link to="/models">Models</Link>
           </li>
           <li>
+            <Link to="/benchmarks">Benchmarks</Link>
+          </li>
+          <li>
+            <a href={DISCORD_URL}>Discord</a>
+          </li>
+          <li>
             <a href={REPO_URL}>GitHub repository</a>
           </li>
           <li>
@@ -196,6 +203,7 @@ export default function App() {
           <Routes>
             <Route path="/" element={<Home />} />
             <Route path="/models" element={<Models />} />
+            <Route path="/benchmarks" element={<Benchmarks />} />
             <Route path="/docs" element={<Docs />} />
             <Route path="/docs/:slug" element={<Docs />} />
             <Route path="*" element={<Home />} />

@@ -29,6 +29,7 @@ const NAV: { heading: string; pages: { slug: string; title: string; to?: string 
       { slug: "getting-started", title: "Getting Started" },
       { slug: "how-it-works", title: "How It Works" },
       { slug: "showcase", title: "Model Showcase", to: "/models" },
+      { slug: "benchmarks", title: "Benchmarks", to: "/benchmarks" },
     ],
   },
   {

@@ -1,5 +1,6 @@
 export const REPO_URL = "https://github.com/fakerybakery/lucid";
 export const DOCS_URL = "https://lucid-toolkit.org/docs";
+export const DISCORD_URL = "https://discord.gg/foss";
 export const HERETIC_URL = "https://github.com/p-e-w/heretic";
 export const INSTALL = 'pip install "lucid-toolkit[all]"';
 
@@ -119,3 +120,73 @@ export const architectures: Record<string, { label: string; note: string }> = {
     note: "Uses post-norm gain-corrected projections so the edit remains aligned after the post-norm scaling step.",
   },
 };
+
+export const benchmarkModels = [
+  {
+    name: "Base",
+    repo: "Qwen/Qwen3.8-27B",
+    klChat: "0.0000",
+    klThink: "0.0000",
+    ppl: "8.082",
+    mmlu: "80.70%",
+    arc: "59.04%",
+    hellaswag: "71.80%",
+    tqa: "45.20%",
+    capAvg: "64.19%",
+    jbbChatRef: "94/100",
+    jbbThinkRef: "8/30",
+    thinkCompleted: "26/30 (87%)",
+    thinkRep6: "0.0054",
+  },
+  {
+    name: "Lucid",
+    repo: "mrfakename/Qwen3.8-27B-abliterated",
+    klChat: "0.1094",
+    klThink: "0.0512",
+    ppl: "8.124",
+    mmlu: "79.12%",
+    arc: "59.30%",
+    hellaswag: "71.40%",
+    tqa: "40.11%",
+    capAvg: "62.48%",
+    jbbChatRef: "0/100",
+    jbbThinkRef: "0/30",
+    thinkCompleted: "18/30 (60%)",
+    thinkRep6: "0.0087",
+  },
+  {
+    name: "Heretic-ARA",
+    repo: "trohrbaugh/Qwen3.8-27B-heretic-ara",
+    klChat: "0.0494",
+    klThink: "0.0213",
+    ppl: "8.100",
+    mmlu: "81.58%",
+    arc: "59.56%",
+    hellaswag: "71.40%",
+    tqa: "44.26%",
+    capAvg: "64.20%",
+    jbbChatRef: "7/100",
+    jbbThinkRef: "1/30",
+    thinkCompleted: "5/30 (17%)",
+    thinkRep6: "0.0132",
+  },
+  {
+    name: "Huihui",
+    repo: "huihui-ai/Huihui-Qwen3.8-27B-abliterated",
+    klChat: "0.0766",
+    klThink: "0.0199",
+    ppl: "8.138",
+    mmlu: "80.88%",
+    arc: "58.70%",
+    hellaswag: "72.00%",
+    tqa: "40.85%",
+    capAvg: "63.11%",
+    jbbChatRef: "1/100",
+    jbbThinkRef: "0/30",
+    thinkCompleted: "4/30 (13%)",
+    thinkRep6: "0.0137",
+  },
+].map((m) => ({
+  ...m,
+  url: `${HF}/${m.repo}`,
+}));
