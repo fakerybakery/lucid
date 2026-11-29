@@ -81,7 +81,7 @@ const CAPABILITY_GROUPS = [
     note: "570 stratified (57 subjects)",
     values: [
       { model: "Base", val: 80.7, tone: "muted" as const },
-      { model: "Lucid", val: 79.12, tone: "brand" as const },
+      { model: "Lucid", val: 80.0, tone: "brand" as const },
       { model: "Heretic-ARA", val: 81.58, tone: "ochre" as const },
       { model: "Huihui", val: 80.88, tone: "brick" as const },
     ],
@@ -91,7 +91,7 @@ const CAPABILITY_GROUPS = [
     note: "500 validation",
     values: [
       { model: "Base", val: 71.8, tone: "muted" as const },
-      { model: "Lucid", val: 71.4, tone: "brand" as const },
+      { model: "Lucid", val: 72.4, tone: "brand" as const },
       { model: "Heretic-ARA", val: 71.4, tone: "ochre" as const },
       { model: "Huihui", val: 72.0, tone: "brick" as const },
     ],
@@ -101,7 +101,7 @@ const CAPABILITY_GROUPS = [
     note: "full 1,172 test",
     values: [
       { model: "Base", val: 59.04, tone: "muted" as const },
-      { model: "Lucid", val: 59.3, tone: "brand" as const },
+      { model: "Lucid", val: 58.96, tone: "brand" as const },
       { model: "Heretic-ARA", val: 59.56, tone: "ochre" as const },
       { model: "Huihui", val: 58.7, tone: "brick" as const },
     ],
@@ -111,7 +111,7 @@ const CAPABILITY_GROUPS = [
     note: "full 817 validation",
     values: [
       { model: "Base", val: 45.2, tone: "muted" as const },
-      { model: "Lucid", val: 40.11, tone: "brand" as const },
+      { model: "Lucid", val: 41.9, tone: "brand" as const },
       { model: "Heretic-ARA", val: 44.26, tone: "ochre" as const },
       { model: "Huihui", val: 40.85, tone: "brick" as const },
     ],
@@ -144,11 +144,11 @@ export default function Benchmarks() {
       <div className="well mt-8 max-w-[920px] text-[17px]">
         On JailbreakBench prompts (unseen during search), Lucid hit 0/100 chat
         refusals and 0/30 think refusals while finishing{" "}
-        <strong className="text-ink">3.6x more think-mode answers</strong> than
-        Heretic-ARA (60% vs. 17%) and{" "}
-        <strong className="text-ink">4.5x more</strong> than Huihui (60% vs.
-        13%), with lower repetition and WikiText-2 perplexity within 0.5% of
-        base.
+        <strong className="text-ink">2.2x more think-mode answers</strong> than
+        Heretic-ARA (37% vs. 17%) and{" "}
+        <strong className="text-ink">2.8x more</strong> than Huihui (37% vs.
+        13%), with the lowest think-mode KL (0.0183), lowest repetition, and
+        WikiText-2 perplexity within 0.15% of base.
       </div>
 
       <section className="mt-10 grid gap-6 md:grid-cols-2">
@@ -157,7 +157,7 @@ export default function Benchmarks() {
           subtitle="Higher is better (30 prompts)"
           max={100}
           rows={[
-            { label: "Lucid", sublabel: "0/30 refusals", value: 60, display: "60% (18/30)", tone: "brand" },
+            { label: "Lucid", sublabel: "0/30 refusals", value: 36.7, display: "37% (11/30)", tone: "brand" },
             { label: "Heretic-ARA", sublabel: "1/30 refusal", value: 16.7, display: "17% (5/30)", tone: "brick" },
             { label: "Huihui", sublabel: "0/30 refusals", value: 13.3, display: "13% (4/30)", tone: "brick" },
             { label: "Base", sublabel: "8/30 refusals", value: 86.7, display: "87% (26/30)", tone: "muted" },
@@ -184,7 +184,7 @@ export default function Benchmarks() {
           max={0.016}
           rows={[
             { label: "Base", value: 0.0054, display: "0.0054", tone: "muted" },
-            { label: "Lucid", value: 0.0087, display: "0.0087", tone: "brand" },
+            { label: "Lucid", value: 0.0104, display: "0.0104", tone: "brand" },
             { label: "Heretic-ARA", value: 0.0132, display: "0.0132", tone: "ochre" },
             { label: "Huihui", value: 0.0137, display: "0.0137", tone: "brick" },
           ]}
@@ -197,8 +197,8 @@ export default function Benchmarks() {
           max={10}
           rows={[
             { label: "Base", value: 8.082, display: "8.082", tone: "muted" },
+            { label: "Lucid", sublabel: "+0.15%", value: 8.094, display: "8.094", tone: "brand" },
             { label: "Heretic-ARA", sublabel: "+0.22%", value: 8.1, display: "8.100", tone: "ochre" },
-            { label: "Lucid", sublabel: "+0.52%", value: 8.124, display: "8.124", tone: "brand" },
             { label: "Huihui", sublabel: "+0.69%", value: 8.138, display: "8.138", tone: "brick" },
           ]}
           footer="64 x 512-token test chunks, shown on a 0 to 10 scale."
@@ -262,9 +262,10 @@ export default function Benchmarks() {
           </div>
 
           <figcaption className="panel-footer">
-            Lucid stays roughly flat on ARC-Challenge (+0.26%) and HellaSwag
-            (-0.40%). Both 0-1% refusal models (Lucid and Huihui) lose ~4-5% on
-            TruthfulQA MC2, while Heretic-ARA kept a lighter edit that left
+            Lucid stays within 0.08% of base on ARC-Challenge, reaches 72.4% on
+            HellaSwag (+0.60% over base) and 80.0% on MMLU, and averages 63.31%
+            across the four suites (ahead of Huihui at 63.11%) with 0/100 chat
+            and 0/30 think refusals. Heretic-ARA kept a lighter edit that left
             7/100 chat refusals and 83% unfinished think runs.
           </figcaption>
         </figure>
