@@ -30,17 +30,17 @@ Lucid is an abliteration and behavioral realignment toolkit for open-weights LLM
 Install the recommended extras and point `lucid run` at a model. Model inspection, chat template and thinking-mode detection, downloading the default prompt set (`mrfakename/harm`), layer selection, search, verification, and baking all run automatically.
 
 ```bash tab="GGUF (default)"
-pip install -e ".[all]"
+pip install "lucid-toolkit[all]"
 lucid run ./model-Q8_0.gguf -o ./model-abliterated-Q8_0.gguf
 ```
 
 ```bash tab="Hugging Face / Safetensors"
-pip install -e ".[all,torch]"
+pip install "lucid-toolkit[all,torch]"
 lucid run Qwen/Qwen3-8B -o ./Qwen3-8B-abliterated
 ```
 
 ```bash tab="Hybrid (GGUF search, native bake)"
-pip install -e ".[all]"
+pip install "lucid-toolkit[all]"
 lucid run ./MyModel-FP8 --gguf ./MyModel-Q6_K.gguf -o ./MyModel-FP8-abliterated
 ```
 

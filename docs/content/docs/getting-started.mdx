@@ -9,16 +9,16 @@ Lucid's core package only requires `numpy` and `jinja2`. All native-precision co
 
 ```bash
 # Core install
-pip install -e .
+pip install lucid-toolkit
 
 # Recommended: adds Optuna search, gguf-py, ml_dtypes, matplotlib, huggingface_hub, PyYAML
-pip install -e ".[all]"
+pip install "lucid-toolkit[all]"
 
 # Optional: run capture and search directly on non-GGUF PyTorch / Hugging Face checkpoints
-pip install -e ".[all,torch]"
+pip install "lucid-toolkit[all,torch]"
 
 # Optional: 4-bit NF4 loading on PyTorch (fits larger models on a single GPU)
-pip install -e ".[all,torch,bnb]"
+pip install "lucid-toolkit[all,torch,bnb]"
 ```
 
 ## Choosing a workflow

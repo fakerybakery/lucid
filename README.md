@@ -15,8 +15,8 @@ Saving the edit is where quantized models usually fight back. In FP8, FP4, or GG
 ## Quickstart
 
 ```bash
-pip install -e ".[all]"       # GGUF + native BF16/FP8/NVFP4 baking
-pip install -e ".[all,torch]" # optional: direct Hugging Face / safetensors support
+pip install "lucid-toolkit[all]"       # GGUF + native BF16/FP8/NVFP4 baking
+pip install "lucid-toolkit[all,torch]" # optional: direct Hugging Face / safetensors support
 ```
 
 Model inspection, chat template and thinking-mode detection, downloading the default prompt set (`mrfakename/harm`), picking layers, searching, verifying, and saving all happen in one command:
