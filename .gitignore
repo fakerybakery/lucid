@@ -23,9 +23,6 @@ htmlcov/
 .tox/
 .nox/
 
-# MkDocs
-/site/
-
 # Model artifacts / outputs
 *.safetensors
 *.gguf
