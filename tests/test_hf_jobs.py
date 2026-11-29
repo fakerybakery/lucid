@@ -297,8 +297,10 @@ class TestHFJobs(unittest.TestCase):
         self.assertIn("base_model: Qwen/Qwen3-8B", card_text)
         self.assertIn("- lucid", card_text)
         self.assertIn("https://github.com/fakerybakery/lucid", card_text)
-        # Without matplotlib installed locally, stats.png is skipped and must not leave a broken link
-        self.assertNotIn("stats.png", card_text)
+        if "stats.png" in uploaded_files:
+            self.assertIn("stats.png", card_text)
+        else:
+            self.assertNotIn("stats.png", card_text)
 
 
 if __name__ == "__main__":
