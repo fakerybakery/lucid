@@ -8,7 +8,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
-from lucid.config import ComponentConfig, ModelConfig, ModeConfig, ProjectConfig, PromptConfig
+from lucid.config import ComponentConfig, JudgeConfig, ModelConfig, ModeConfig, ProjectConfig, PromptConfig
+from lucid.eval.judges import GIGACHAT_RU_REFUSAL_MARKERS
 from lucid.registry import Registry
 
 
@@ -25,6 +26,7 @@ class ArchPreset:
     end_think_token: str = "</think>"
     request_special_tokens: bool = False
     default_modes: Dict[str, Dict[str, Any]] = field(default_factory=dict)
+    default_extra_markers: Tuple[str, ...] = ()
     index_filename: Optional[str] = None
     scale_suffix: Optional[str] = None
     ue8m0_scales: Optional[bool] = None
@@ -131,11 +133,10 @@ PRESETS.register("gigachat4", ArchPreset(
     end_think_token="</think>",
     request_special_tokens=True,
     default_modes={
-        # The raw GigaChat 4 Jinja template uses `reasoning`, not
-        # `enable_thinking`; llama.cpp's parser maps one to the other.
         "chat": {"template_kwargs": {"reasoning": False}},
         "think": {"template_kwargs": {"reasoning": True}},
     },
+    default_extra_markers=GIGACHAT_RU_REFUSAL_MARKERS,
 ))
 
 PRESETS.register("qwen38-max", ArchPreset(
@@ -973,6 +974,17 @@ def apply_preset_to_prompts_dict(preset_name: str, overrides: Dict[str, Any]) ->
     return merged
 
 
+def apply_preset_to_judge_dict(preset_name: str, overrides: Dict[str, Any]) -> Dict[str, Any]:
+    """Merge preset default extra refusal markers underneath user judge overrides."""
+    preset = PRESETS.get(preset_name)
+    merged = dict(overrides)
+    if preset.default_extra_markers:
+        user_extra = list(merged.get("extra_markers") or [])
+        seen = set(preset.default_extra_markers)
+        merged["extra_markers"] = list(preset.default_extra_markers) + [m for m in user_extra if m not in seen]
+    return merged
+
+
 @dataclass
 class InspectionReport:
     """Auto-discovered metadata from a GGUF file/dir or safetensors checkpoint dir."""
@@ -1040,11 +1052,14 @@ class InspectionReport:
                 comps = [ComponentConfig(**_std_attn()), ComponentConfig(**_std_mlp())]
 
         prompts = PromptConfig()
+        judge = JudgeConfig()
         if preset is not None:
             prompts.end_think_token = preset.end_think_token
             prompts.request_special_tokens = preset.request_special_tokens
             if preset.default_modes:
                 prompts.modes = {k: ModeConfig(**v) for k, v in preset.default_modes.items()}
+            if preset.default_extra_markers:
+                judge.extra_markers = list(preset.default_extra_markers)
 
         model = ModelConfig(
             name=model_name,
@@ -1058,7 +1073,7 @@ class InspectionReport:
             scale_suffix=self.scale_suffix,
             ue8m0_scales=self.ue8m0_scales,
         )
-        cfg = ProjectConfig(model=model, prompts=prompts)
+        cfg = ProjectConfig(model=model, prompts=prompts, judge=judge)
         cfg.directions.basis_spec = "local"
         return cfg
 
@@ -1096,10 +1111,6 @@ def inspect_gguf(path: str | Path) -> InspectionReport:
 
     arch = str(kv.get("general.architecture", "unknown"))
     n_layer_all = int(kv.get(f"{arch}.block_count", 0))
-    # Converters for a few hybrid/MoE families append MTP/nextn blocks to
-    # block_count; those blocks are not part of the main residual stream and
-    # are not ablated.  llama_model_n_layer() (and the activation capture)
-    # reports only the main layers, so match it here.
     n_nextn = int(kv.get(f"{arch}.nextn_predict_layers", 0) or 0)
     n_layer = max(0, n_layer_all - n_nextn)
     n_embd = int(kv.get(f"{arch}.embedding_length", 0))

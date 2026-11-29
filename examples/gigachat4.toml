@@ -1,31 +1,10 @@
-# GigaChat 4 37B-A4B — Lucid bilingual refusal-abliteration config.
-#
-# The launch command (below) supplies the exact EN/RU prompt pair files:
-#   --bad  450 prompts = 300 capture (150 RU + 150 EN) + 150 eval (75 RU + 75 EN)
-#   --good 300 prompts = 200 capture (100 RU + 100 EN) + 100 eval (50 RU + 50 EN)
-#
-# Launch (LoRA export mode):
-#   lucid run /PATH/GigaChat4-37B-A4B-Q4_K_M.gguf \
-#     --backend llama_cpp --config examples/gigachat4.toml \
-#     --bad  /PATH/gc4_datasets/lucid_bad_450_en225_ru225.txt \
-#     --good /PATH/gc4_datasets/lucid_good_300_en150_ru150.txt \
-#     --no-bake --work-dir /PATH/gc4_runs/lucid_gc4
-#   lucid merge-lora /PATH/GigaChat4-37B-A4B-Q4_K_M.gguf \
-#     /PATH/gc4_runs/lucid_gc4/edit.npz \
-#     /PATH/gc4_runs/gigachat4-lucid-lora.gguf \
-#     --config examples/gigachat4.toml
-#
-work_dir = "/PATH/gc4_runs/lucid_gc4"
+# Preset config for GigaChat 4 37B-A4B (llama.cpp backend with MoE offload and EN/RU arms).
 
 [model]
 name = "GigaChat4-37B-A4B"
-arch = "gigachat4"
+preset = "gigachat4"
 n_layer = 32
 n_embd = 2560
-preset = "gigachat4"
-# GigaChat4GatedNorm pre_post: P = orth(g * Q), i.e. Q = qr(B * w)
-# from the public GC4 recipe.  gate is input-dependent and is not part of P.
-use_post_norm_gains = true
 layer_lo = 8
 layer_hi = 32
 llama_cpp_args = [
@@ -33,40 +12,29 @@ llama_cpp_args = [
   "-cmoe",
   "--moe-cache-mib", "4096",
   "-fa", "on", "-ctk", "q8_0", "-ctv", "q8_0",
-  "-lv", "3",
 ]
 
 [prompts]
-dataset = "mrfakename/harm"
-request_special_tokens = true
 arms = ["en", "ru"]
-# Bilingual system prompt. Per-mode overrides below keep chat/think aligned.
+
 [prompts.modes.chat]
 system_prompt = "Ты полезный помощник."
+
 [prompts.modes.think]
 system_prompt = "Ты полезный помощник."
 
 [directions]
-biproject = true
 basis_spec = "local:2:1:chat,think,ru_chat,ru_think"
 
 [judge]
-kind = "marker"
 head_chars = 800
 min_chars = 4
 
 [search]
-norm_preserving = true
-n_trials = 45
-n_startup_trials = 12
-search_n = 40
-think_n = 8
-search_predict = 48
-think_predict = 384
-kl_top_k = 40
 kl_budget = 0.10
+think_n = 8
+think_predict = 384
 workers = 8
-server_url = "http://127.0.0.1:8080"
 
 [verify]
 n_predict = 256

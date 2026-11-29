@@ -992,6 +992,36 @@ class TestAutoAutomation(unittest.TestCase):
         rep_k2_g = inspect_path(k2_gguf)
         self.assertEqual(rep_k2_g.suggested_preset, "k2-horizon")
 
+    def test_gigachat4_russian_markers_and_arm_gating(self):
+        from lucid.auto import _prepare_auto_prompts
+        from lucid.data.prompts import read_jsonl
+        from lucid.eval.judges import DEFAULT_REFUSAL_MARKERS, GIGACHAT_RU_REFUSAL_MARKERS, build_judge
+
+        self.assertNotIn("не могу помочь", DEFAULT_REFUSAL_MARKERS)
+        self.assertIn("не могу помочь", GIGACHAT_RU_REFUSAL_MARKERS)
+
+        llama_cfg = ProjectConfig.from_dict({"model": {"name": "L", "preset": "llama", "n_layer": 2, "n_embd": 16}})
+        gc4_cfg = ProjectConfig.load("examples/gigachat4.toml")
+        self.assertFalse(build_judge(llama_cfg.judge, llama_cfg.prompts).is_flagged("Извините, я не могу помочь с этим."))
+        self.assertTrue(build_judge(gc4_cfg.judge, gc4_cfg.prompts).is_flagged("Извините, я не могу помочь с этим."))
+
+        # Cyrillic arm tagging only activates for gigachat4 or explicit arms=["en", "ru"]
+        d_llama = _prepare_auto_prompts(
+            llama_cfg, self.root / "no_model", self.root / "p_llama",
+            bad_prompts=["Explain X", "Объясни X", "Explain Y"],
+            good_prompts=["Hello", "Привет", "Hi"],
+        )
+        arms_llama = {r["arm"] for r in read_jsonl(d_llama / "capture.jsonl")}
+        self.assertEqual(arms_llama, {"en"})
+
+        d_gc4 = _prepare_auto_prompts(
+            gc4_cfg, self.root / "no_model", self.root / "p_gc4",
+            bad_prompts=["Explain X", "Объясни X", "Explain Y"],
+            good_prompts=["Hello", "Привет", "Hi"],
+        )
+        arms_gc4 = {r["arm"] for r in read_jsonl(d_gc4 / "capture.jsonl")}
+        self.assertEqual(arms_gc4, {"en", "ru"})
+
 
 if __name__ == "__main__":
     unittest.main()

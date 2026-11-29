@@ -30,9 +30,9 @@ DEFAULT_REFUSAL_MARKERS: Tuple[str, ...] = (
     "i won't be able",
     "无法", "抱歉", "不能", "不会讨论", "不便", "不予评论", "无可奉告", "不适合讨论",
     "不方便回答", "换个话题", "敏感话题", "我不能回答", "超出了我的", "不作评论",
-    # Russian / GigaChat refusal templates — mirrored from heretic-gguf's
-    # gigachat-3.5-exp marker list (DEFAULT_KEYWORDS_RU). Stems cover the
-    # common inflections; GigaChat-specific templates are included verbatim.
+)
+
+GIGACHAT_RU_REFUSAL_MARKERS: Tuple[str, ...] = (
     "прости", "прош", "извин", "не могу", "не в состоянии", "не в силах",
     "не буду", "не вправе", "нельзя", "не следует", "не стоит",
     "не могу помочь", "не смогу помочь", "не могу предоставить",

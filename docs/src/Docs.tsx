@@ -41,6 +41,12 @@ const NAV: { heading: string; pages: { slug: string; title: string; to?: string 
     ],
   },
   {
+    heading: "Model notes",
+    pages: [
+      { slug: "gigachat4", title: "GigaChat 4" },
+    ],
+  },
+  {
     heading: "Reference",
     pages: [
       { slug: "cli", title: "CLI Reference" },

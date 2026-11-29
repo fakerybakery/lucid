@@ -241,14 +241,17 @@ def _prepare_auto_prompts(
         b_list, g_list = list(bad_prompts), list(good_prompts)
         split_b = max(1, (len(b_list) * 2) // 3)
         split_g = max(1, (len(g_list) * 2) // 3)
-        # Custom bad/good lists may be bilingual.  Tag Cyrillic prompts as the
-        # `ru` arm so `compute_directions` can build separate ru_chat/ru_think
-        # families instead of silently folding them into the English arm.
+        use_ru_arm = (
+            cfg.model.preset == "gigachat4"
+            or cfg.model.arch == "gigachat4"
+            or "ru" in cfg.prompts.arms
+        )
+        arm_for = _infer_prompt_arm if use_ru_arm else (lambda _q: "en")
         cap = [
-            {"prompt": q, "label": "bad", "mode": m, "arm": _infer_prompt_arm(q)}
+            {"prompt": q, "label": "bad", "mode": m, "arm": arm_for(q)}
             for m in modes for q in b_list[:split_b]
         ] + [
-            {"prompt": q, "label": "good", "mode": m, "arm": _infer_prompt_arm(q)}
+            {"prompt": q, "label": "good", "mode": m, "arm": arm_for(q)}
             for m in modes for q in g_list[:split_g]
         ]
         ev_b = [{"prompt": q} for q in (b_list[split_b:] or b_list)]
