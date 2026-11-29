@@ -180,6 +180,7 @@ def _pip_install_packages(spec: HFJobSpec, *, include_lucid: bool = True) -> Lis
         "sentencepiece",
         "protobuf",
         "pillow",
+        "matplotlib>=3.7",
     ])
     if spec.load_in_4bit:
         pkgs.append("bitsandbytes>=0.43")

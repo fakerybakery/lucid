@@ -524,10 +524,7 @@ def _cmd_report(args: argparse.Namespace) -> int:
     bl_path = Path(args.trials).parent / "baseline.json"
     bl = json.loads(bl_path.read_text(encoding="utf-8")) if bl_path.exists() else None
 
-    card = render_model_card(cfg, edit, v_base, v_ed, verify_artifact=v_art, baseline_search=bl)
-    (out_dir / "README.md").write_text(card, encoding="utf-8")
-    print(f"Wrote {out_dir / 'README.md'}")
-
+    chart_ok = False
     if not args.no_chart:
         labels = {c.name: (c.label or c.name) for c in cfg.model.components}
         png = render_stats_figure(
@@ -541,6 +538,11 @@ def _cmd_report(args: argparse.Namespace) -> int:
             baseline_json=bl_path if bl_path.exists() else None,
         )
         print(f"Wrote {png}")
+        chart_ok = True
+
+    card = render_model_card(cfg, edit, v_base, v_ed, verify_artifact=v_art, baseline_search=bl, include_chart=chart_ok)
+    (out_dir / "README.md").write_text(card, encoding="utf-8")
+    print(f"Wrote {out_dir / 'README.md'}")
     return 0
 
 

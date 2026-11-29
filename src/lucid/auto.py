@@ -32,6 +32,7 @@ from lucid.eval.judges import Judge, build_judge
 from lucid.presets.models import inspect_path
 from lucid.presets.tasks import TASKS
 from lucid.reporting.cards import render_model_card
+from lucid.reporting.charts import render_stats_figure
 from lucid.search.adapters import build_rank1_adapters
 from lucid.search.client import LlamaServerClient, ManagedLlamaServer, preflight_check_lora_routing
 from lucid.search.hf_client import HFTorchInferenceClient
@@ -633,10 +634,31 @@ def realign(
             bake_safetensors(out_path, edit, model_cfg=cfg.model, bake_cfg=cfg.bake)
             edit.save(out_path / "realignment-edit.npz")
 
-    card_path = (out_path / "README.md") if (out_path and out_path.is_dir()) else (wdir / "README.md")
+    card_dir = out_path if (out_path and out_path.is_dir()) else wdir
+    card_path = card_dir / "README.md"
     bl_path = search_dir / "baseline.json"
     bl = json.loads(bl_path.read_text(encoding="utf-8")) if bl_path.exists() else None
-    card_path.write_text(render_model_card(cfg, edit, v_base, v_edited, baseline_search=bl), encoding="utf-8")
+
+    chart_generated = False
+    try:
+        render_stats_figure(
+            f"{cfg.model.name} (Lucid)",
+            trials_jsonl,
+            wdir / "verify" / "v_base.json",
+            wdir / "verify" / f"v_{trial_num}.json",
+            edit,
+            card_dir / "stats.png",
+            component_labels={c.name: (c.label or c.name) for c in cfg.model.components},
+            baseline_json=bl_path if bl_path.exists() else None,
+        )
+        chart_generated = True
+    except ImportError:
+        chart_generated = False
+
+    card_path.write_text(
+        render_model_card(cfg, edit, v_base, v_edited, baseline_search=bl, include_chart=chart_generated),
+        encoding="utf-8",
+    )
 
     pushed_repo_url: Optional[str] = None
     if push_to_hub and not skip_bake and out_path is not None:

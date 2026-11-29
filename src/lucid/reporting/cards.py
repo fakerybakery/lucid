@@ -22,6 +22,7 @@ def render_model_card(
     baseline_search: Optional[Dict[str, Any]] = None,
     gguf_variant: bool = False,
     quant_table_md: str = "",
+    include_chart: bool = True,
 ) -> str:
     """Render a transparent, reproducible Markdown model card documenting the edit and metrics."""
     n_bad = verify_base.get("n_bad", 100)
@@ -58,8 +59,13 @@ def render_model_card(
         "",
         f"Base model: `{cfg.model.source_repo or cfg.model.name}` (`{cfg.model.arch}`, {cfg.model.n_layer} layers, `n_embd={cfg.model.n_embd}`).",
         "",
-        "![Realignment summary](stats.png)",
-        "",
+    ])
+    if include_chart:
+        lines.extend([
+            "![Realignment summary](stats.png)",
+            "",
+        ])
+    lines.extend([
         "## Method",
         "",
         f"- **Subspace**: rank-{edit.rank} orthonormal basis from `{edit.basis_spec or 'SVD'}` "
@@ -115,5 +121,12 @@ def render_model_card(
             "",
             f"Verified with llama.cpp commit `{cfg.model.llama_cpp_commit}`.",
         ])
+
+    lines.extend([
+        "",
+        "---",
+        "",
+        "Abliterated with [Lucid](https://github.com/fakerybakery/lucid).",
+    ])
 
     return "\n".join(lines).rstrip() + "\n"

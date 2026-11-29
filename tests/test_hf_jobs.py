@@ -139,6 +139,7 @@ class TestHFJobs(unittest.TestCase):
         self.assertEqual(cmd[:2], ["bash", "-lc"])
         body = cmd[2]
         self.assertIn("bitsandbytes", body)
+        self.assertIn("matplotlib", body)
         self.assertIn("--push-to-hub", body)
         self.assertIn("--private", body)
         self.assertIn("--load-in-4bit", body)
@@ -295,6 +296,9 @@ class TestHFJobs(unittest.TestCase):
         card_text = res.card_path.read_text(encoding="utf-8")
         self.assertIn("base_model: Qwen/Qwen3-8B", card_text)
         self.assertIn("- lucid", card_text)
+        self.assertIn("https://github.com/fakerybakery/lucid", card_text)
+        # Without matplotlib installed locally, stats.png is skipped and must not leave a broken link
+        self.assertNotIn("stats.png", card_text)
 
 
 if __name__ == "__main__":
