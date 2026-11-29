@@ -28,14 +28,18 @@ Presets supply writer tensor patterns (GGUF and safetensors), post-norm gain rul
 | Preset | Architecture | Components | Notable defaults |
 |---|---|---|---|
 | `llama` | Standard dense/MoE Transformer | `attn`, `mlp` | Standard HF `self_attn.o_proj` + `mlp.down_proj` |
-| `qwen4exp` | Hybrid linear/full-attn MoE | `attn`, `mlp` | Includes `.ssm_out.weight` + hyper-connection capture |
-| `qwen35` | Hybrid linear/full-attn dense | `attn`, `mlp` | Includes `.ssm_out.weight` |
-| `glm5-next` | KDA/DSA hybrid MoE | `attn`, `mlp` | `reasoning_effort = "low"` for chat mode |
+| `qwen4exp` | Qwen3.8-Flash-Next hybrid MoE | `attn`, `mlp` | Includes `.ssm_out.weight` + hyper-connection capture |
+| `qwen38-max` | Qwen3.8-Max / Qwen3.5-MoE / Qwen3-Next | `attn`, `mlp` | Hybrid linear/full-attn MoE with `enable_thinking` modes |
+| `qwen35` | Qwen3.5 / Qwen3.8-27B hybrid dense | `attn`, `mlp` | Includes `.ssm_out.weight` and `linear_attn.out_proj` |
+| `glm4` | GLM-4 / GLM-4.5 / GLM-4.7 / GLM-5 | `attn`, `mlp` | Dense & MoE (`self_attn.o_proj`, `shared_experts.down_proj`, ChatGLM layout) |
+| `glm5-next` | GLM-5.3-Flash KDA/DSA hybrid MoE | `attn`, `mlp` | Hyper-connection capture, `reasoning_effort = "low"` for chat mode |
+| `mistral` | Mistral dense & multimodal (7B/Small-3/Pixtral) | `attn`, `mlp` | Supports HF, VLM `language_model.model.layers`, and consolidated `wo`/`w2` |
+| `mixtral` | Mixtral sparse MoE (8x7B / 8x22B) | `attn`, `exp` | Targets `block_sparse_moe.experts.*.w2` and GGUF `.ffn_down_exps` |
+| `mistral-large4` | Consolidated FP8 MoE | `attn`, `mlp` | `consolidated.safetensors.index.json`, `.qscale_weight`, `[/THINK]` |
 | `bailingmoe3` | KDA/MLA hybrid MoE | `attn`, `mlp`, `exp` | Supports 512 routed experts (`down_proj`) |
 | `deepseek-v4` | DeepSeek-V4 MoE | `attn`, `mlp` | UE8M0 FP8 `.scale` layout (`attn.wo_b`, `shared_experts.w2`) |
 | `inkling2_loop` | Looped MoE (NVFP4/MXFP8) | `attn`, `exp` | `<\|content_text\|>` delimiter, special tokens, generation tails |
 | `hy_v4_flash` | Sandwich-norm MoE | `attn`, `mlp`, `rup` | Post-norm gain correction (`use_post_norm_gains = true`) |
-| `mistral-large4` | Consolidated FP8 MoE | `attn`, `mlp` | `consolidated.safetensors.index.json`, `.qscale_weight`, `[/THINK]` |
 
 ## Optional override sections
 

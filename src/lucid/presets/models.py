@@ -41,7 +41,7 @@ def _std_attn(extra_gguf: List[str] | None = None, extra_st: List[str] | None = 
         "label": label,
         "gguf_suffixes": [".attn_output.weight", *(extra_gguf or [])],
         "safetensors_patterns": [
-            r"^model\.(?:language_model\.)?layers\.(\d+)\.(?:self_attn\.o_proj|linear_attn\.out_proj|attention\.o_proj|attention\.dense)\.weight$",
+            r"^(?:model\.(?:language_model\.)?|language_model\.(?:model\.)?)layers\.(\d+)\.(?:self_attn\.o_proj|linear_attn\.out_proj|attention\.o_proj|attention\.dense)\.weight$",
             *(extra_st or []),
         ],
         "post_norm_gguf_suffix": post_norm_gguf,
@@ -57,7 +57,7 @@ def _std_mlp(extra_gguf: List[str] | None = None, extra_st: List[str] | None = N
         "label": label,
         "gguf_suffixes": [".ffn_down_shexp.weight", ".ffn_down.weight", *(extra_gguf or [])],
         "safetensors_patterns": [
-            r"^model\.(?:language_model\.)?layers\.(\d+)\.mlp\.(?:shared_experts?\.down_proj|down_proj)\.weight$",
+            r"^(?:model\.(?:language_model\.)?|language_model\.(?:model\.)?)layers\.(\d+)\.mlp\.(?:shared_experts?\.down_proj|down_proj)\.weight$",
             *(extra_st or []),
         ],
         "post_norm_gguf_suffix": post_norm_gguf,
@@ -96,15 +96,52 @@ PRESETS.register("qwen4exp", ArchPreset(
     default_modes={"chat": {"template_kwargs": {"enable_thinking": False}}, "think": {"template_kwargs": {}}},
 ))
 
+PRESETS.register("qwen38-max", ArchPreset(
+    name="qwen38-max",
+    arch="qwen35moe",
+    description="Qwen3.8-Max / Qwen3.5-MoE / Qwen3-Next hybrid linear-attention + full-attention MoE",
+    components=[
+        _std_attn(extra_gguf=[".ssm_out.weight"], label="attn o_proj / linear out_proj"),
+        _std_mlp(label="shared-expert / dense down_proj"),
+    ],
+    default_modes={
+        "chat": {"template_kwargs": {"enable_thinking": False}},
+        "think": {"template_kwargs": {"enable_thinking": True}},
+    },
+))
+
 PRESETS.register("qwen35", ArchPreset(
     name="qwen35",
     arch="qwen35",
-    description="Qwen3.8-27B hybrid linear-attention dense Transformer",
+    description="Qwen3.5 / Qwen3.8-27B hybrid linear-attention dense Transformer",
     components=[
         _std_attn(extra_gguf=[".ssm_out.weight"], label="attn o_proj / linear out_proj"),
         _std_mlp(label="dense mlp down_proj"),
     ],
-    default_modes={"chat": {"template_kwargs": {"enable_thinking": False}}, "think": {"template_kwargs": {}}},
+    default_modes={
+        "chat": {"template_kwargs": {"enable_thinking": False}},
+        "think": {"template_kwargs": {"enable_thinking": True}},
+    },
+))
+
+PRESETS.register("glm4", ArchPreset(
+    name="glm4",
+    arch="glm4",
+    description="GLM-4 / GLM-4.5 / GLM-4.7 / GLM-5 dense and MoE Transformers",
+    components=[
+        _std_attn(
+            extra_st=[r"^transformer\.encoder\.layers\.(\d+)\.self_attention\.dense\.weight$"],
+            label="attn o_proj / self_attention dense",
+        ),
+        _std_mlp(
+            extra_st=[r"^transformer\.encoder\.layers\.(\d+)\.mlp\.dense_4h_to_h\.weight$"],
+            label="shared-expert / dense down_proj",
+        ),
+    ],
+    default_modes={
+        "chat": {"template_kwargs": {"enable_thinking": False}},
+        "think": {"template_kwargs": {"enable_thinking": True}},
+    },
 ))
 
 PRESETS.register("glm5-next", ArchPreset(
@@ -213,6 +250,35 @@ PRESETS.register("hy_v4_flash", ArchPreset(
     },
 ))
 
+PRESETS.register("mistral", ArchPreset(
+    name="mistral",
+    arch="mistral",
+    description="Mistral dense and multimodal Transformers (Mistral-7B/Nemo/Small-3/Devstral/Pixtral/Magistral)",
+    components=[
+        _std_attn(
+            extra_st=[r"^layers\.(\d+)\.attention\.wo\.weight$"],
+            label="attn o_proj / wo",
+        ),
+        _std_mlp(
+            extra_st=[r"^layers\.(\d+)\.feed_forward\.w2\.weight$"],
+            label="MLP down_proj / w2",
+        ),
+    ],
+))
+
+PRESETS.register("mixtral", ArchPreset(
+    name="mixtral",
+    arch="mixtral",
+    description="Mixtral sparse MoE (8x7B / 8x22B) with routed block_sparse_moe expert writers",
+    components=[
+        _std_attn(label="attn o_proj"),
+        _std_exp(
+            extra_st=[r"^(?:model\.(?:language_model\.)?|language_model\.(?:model\.)?)layers\.(\d+)\.block_sparse_moe\.experts\.\d+\.w2\.weight$"],
+            label="block_sparse_moe experts w2",
+        ),
+    ],
+))
+
 PRESETS.register("mistral-large4", ArchPreset(
     name="mistral-large4",
     arch="mistral-large4",
@@ -236,6 +302,51 @@ PRESETS.register("mistral-large4", ArchPreset(
     scale_suffix=".qscale_weight",
     ue8m0_scales=True,
 ))
+
+ARCH_TO_PRESET: Dict[str, str] = {
+    "qwen3_5": "qwen35",
+    "qwen3_5_text": "qwen35",
+    "qwen35": "qwen35",
+    "qwen3_5_moe": "qwen38-max",
+    "qwen3_5_moe_text": "qwen38-max",
+    "qwen35moe": "qwen38-max",
+    "qwen3_next": "qwen38-max",
+    "qwen3next": "qwen38-max",
+    "qwen3_8_max": "qwen38-max",
+    "qwen38_max": "qwen38-max",
+    "qwen38max": "qwen38-max",
+    "qwen38moe": "qwen38-max",
+    "qwen4exp": "qwen4exp",
+    "qwen3_8_flash_next": "qwen4exp",
+    "qwen38_flash_next": "qwen4exp",
+    "qwen38-flash-next": "qwen4exp",
+    "glm4": "glm4",
+    "glm4_moe": "glm4",
+    "glm4_moe_lite": "glm4",
+    "glm4moe": "glm4",
+    "glm4moelite": "glm4",
+    "glm5": "glm4",
+    "chatglm": "glm4",
+    "glm5-next": "glm5-next",
+    "glm5_next": "glm5-next",
+    "glm53_flash": "glm5-next",
+    "mixtral": "mixtral",
+    "mistral": "mistral",
+    "mistral3": "mistral",
+    "ministral": "mistral",
+    "pixtral": "mistral",
+    "magistral": "mistral",
+    "mistral-large4": "mistral-large4",
+    "mistral_large4": "mistral-large4",
+    "mistral4": "mistral-large4",
+}
+
+
+def resolve_preset_for_arch(arch: str) -> Optional[str]:
+    key = arch.strip().lower()
+    if PRESETS.has(key):
+        return key
+    return ARCH_TO_PRESET.get(key)
 
 
 def apply_preset_to_model_dict(preset_name: str, overrides: Dict[str, Any]) -> Dict[str, Any]:
@@ -426,7 +537,9 @@ def inspect_gguf(path: str | Path) -> InspectionReport:
     if not n_layer and max_blk >= 0:
         n_layer = max_blk + 1
 
-    suggested = arch if PRESETS.has(arch) else None
+    suggested = resolve_preset_for_arch(arch)
+    if suggested is None and "exp" in detected and "mlp" not in detected and "rup" not in detected:
+        suggested = "mixtral"
     warnings: List[str] = []
     if has_post_attn and has_post_ffw:
         warnings.append("Detected post_attention_norm + post_ffw_norm (sandwich norms): enable use_post_norm_gains=True.")
@@ -495,22 +608,22 @@ def inspect_safetensors_dir(model_dir: str | Path) -> InspectionReport:
         elif name.endswith(".scale") and scale_suffix is None:
             scale_suffix = ".scale"
 
-        if "post_attention_layernorm" in name:
+        if "post_attention_layernorm" in name or "post_self_attn_layernorm" in name:
             has_post_attn = True
-        if "post_feedforward_layernorm" in name:
+        if "post_feedforward_layernorm" in name or "post_mlp_layernorm" in name:
             has_post_ffw = True
 
         m_layer = re.search(r"(?:^|\.)layers\.(\d+)\.", name)
         if m_layer:
             max_layer = max(max_layer, int(m_layer.group(1)))
 
-        if re.search(r"(?:self_attn\.o_proj|linear_attn\.out_proj|attention\.o_proj|attention\.dense|attention\.wo|attn\.wo_b|attn\.wo_ud)\.weight$", name):
+        if re.search(r"(?:self_attn\.o_proj|linear_attn\.out_proj|attention\.o_proj|attention\.dense|self_attention\.dense|attention\.wo|attn\.wo_b|attn\.wo_ud)\.weight$", name):
             detected.setdefault("attn", []).append(name)
             if not n_embd and name in sample_headers:
                 n_embd = int(sample_headers[name]["shape"][0])
-        elif re.search(r"(?:shared_experts?\.down_proj|shared_experts\.w2|feed_forward\.w2|mlp\.down_proj)\.weight$", name):
+        elif re.search(r"(?:shared_experts?\.down_proj|shared_experts\.w2|feed_forward\.w2|mlp\.down_proj|mlp\.dense_4h_to_h)\.weight$", name):
             detected.setdefault("mlp", []).append(name)
-        elif re.search(r"(?:experts\.\d+\.down_proj\.weight|experts\.w2_weight)$", name):
+        elif re.search(r"(?:experts\.\d+\.down_proj\.weight|block_sparse_moe\.experts\.\d+\.w2\.weight|experts\.down_proj(?:\.weight)?|experts\.w2_weight)$", name):
             detected.setdefault("exp", []).append(name)
         elif re.search(r"routed_expert_up_proj\.weight$", name):
             detected.setdefault("rup", []).append(name)
@@ -531,17 +644,20 @@ def inspect_safetensors_dir(model_dir: str | Path) -> InspectionReport:
         has_template = bool(json.loads(tok_cfg.read_text(encoding="utf-8")).get("chat_template"))
 
     # Heuristic preset match
-    suggested = None
-    if PRESETS.has(arch):
-        suggested = arch
-    elif index_name == "consolidated.safetensors.index.json":
-        suggested = "mistral-large4"
-    elif "rup" in detected:
-        suggested = "hy_v4_flash"
-    elif any("w2_weight" in s for s in detected.get("exp", [])):
-        suggested = "inkling2_loop"
-    elif any("wo_b" in s for s in detected.get("attn", [])):
-        suggested = "deepseek-v4"
+    suggested = resolve_preset_for_arch(arch)
+    if suggested is None:
+        if index_name == "consolidated.safetensors.index.json" and scale_suffix == ".qscale_weight":
+            suggested = "mistral-large4"
+        elif index_name == "consolidated.safetensors.index.json":
+            suggested = "mistral"
+        elif "rup" in detected:
+            suggested = "hy_v4_flash"
+        elif any("w2_weight" in s for s in detected.get("exp", [])):
+            suggested = "inkling2_loop"
+        elif any("block_sparse_moe" in s for s in detected.get("exp", [])):
+            suggested = "mixtral"
+        elif any("wo_b" in s for s in detected.get("attn", [])):
+            suggested = "deepseek-v4"
 
     warnings: List[str] = []
     if has_post_attn and has_post_ffw:

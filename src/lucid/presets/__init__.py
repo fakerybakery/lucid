@@ -1,4 +1,5 @@
 from lucid.presets.models import (
+    ARCH_TO_PRESET,
     PRESETS,
     ArchPreset,
     InspectionReport,
@@ -7,10 +8,12 @@ from lucid.presets.models import (
     inspect_gguf,
     inspect_path,
     inspect_safetensors_dir,
+    resolve_preset_for_arch,
 )
 from lucid.presets.tasks import SLOP_MARKERS, SYCOPHANCY_MARKERS, TASKS, TaskPreset
 
 __all__ = [
+    "ARCH_TO_PRESET",
     "ArchPreset",
     "InspectionReport",
     "PRESETS",
@@ -23,4 +26,5 @@ __all__ = [
     "inspect_gguf",
     "inspect_path",
     "inspect_safetensors_dir",
+    "resolve_preset_for_arch",
 ]

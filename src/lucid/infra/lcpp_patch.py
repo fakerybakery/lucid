@@ -87,6 +87,9 @@ KNOWN_PATCHES: Dict[str, List[PatchOp]] = {
 }
 
 
+KNOWN_PATCHES["qwen38-flash-next"] = KNOWN_PATCHES["qwen4exp"]
+
+
 def audit_llama_cpp_arch(arch_cpp_path: str | Path) -> GraphAuditResult:
     """Static audit of a llama.cpp `src/models/<arch>.cpp` file for capture hooks and LoRA routing."""
     p = Path(arch_cpp_path)

@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import json
+import os
 import shutil
 from contextlib import ExitStack
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence
+from typing import Any, Dict, List, Optional, Sequence, Set
 import urllib.parse
 
 from lucid.analysis.basis import auto_basis_spec
@@ -23,7 +24,7 @@ from lucid.config import (
 )
 from lucid.data.defaults import DEFAULT_HF_DATASET, fetch_hf_prompt_dataset
 from lucid.data.prompts import PromptRenderer, build_prompt_datasets, load_chat_template, read_jsonl, write_jsonl
-from lucid.edit.bake import bake_safetensors
+from lucid.edit.bake import bake_safetensors, shards_for_edit
 from lucid.edit.merge_lora import build_merged_lora
 from lucid.edit.patch_gguf import patch_gguf_shard
 from lucid.edit.spec import EditSpec, build_edit_spec
@@ -226,6 +227,94 @@ def _prepare_auto_prompts(
     return out_dir
 
 
+def is_hf_repo_id(model: str | Path) -> bool:
+    """Return True if `model` looks like a Hugging Face Hub repo ID (org/name) rather than a local path."""
+    s = str(model).strip()
+    if not s or Path(s).exists():
+        return False
+    if s.startswith(("/", ".", "~")) or s.endswith(".gguf"):
+        return False
+    parts = s.split("/")
+    return len(parts) == 2 and all(bool(p) for p in parts)
+
+
+def resolve_hf_model_snapshot(
+    repo_id: str,
+    *,
+    token: Optional[str] = None,
+    revision: Optional[str] = None,
+) -> Path:
+    """Download or resolve a Hugging Face model repo to a local safetensors snapshot directory."""
+    try:
+        from huggingface_hub import snapshot_download
+    except ImportError as exc:
+        raise ImportError(
+            "Downloading Hugging Face repos requires huggingface_hub: pip install 'lucid-toolkit[hf]'"
+        ) from exc
+    local_dir = snapshot_download(
+        repo_id=repo_id,
+        revision=revision,
+        token=token or os.environ.get("HF_TOKEN") or None,
+        ignore_patterns=["*.msgpack", "*.h5", "*.ot", "flax_model*", "tf_model*", "rust_model*"],
+    )
+    return Path(local_dir)
+
+
+def _copy_checkpoint_for_bake(src_dir: Path, dst_dir: Path, touched_shards: Set[str]) -> None:
+    """Materialize a bake-safe copy of `src_dir` into `dst_dir` without mutating HF cache blobs.
+
+    Shards modified in-place by `bake_safetensors` are copied (dereferencing symlinks);
+    untouched files are hardlinked when on the same filesystem to save disk space.
+    """
+    if dst_dir.exists():
+        shutil.rmtree(dst_dir)
+    dst_dir.mkdir(parents=True, exist_ok=True)
+    for root, dirs, files in os.walk(src_dir):
+        rel_root = Path(root).relative_to(src_dir)
+        out_root = dst_dir / rel_root
+        out_root.mkdir(parents=True, exist_ok=True)
+        for fname in files:
+            src_f = Path(root) / fname
+            real_src = Path(os.path.realpath(src_f))
+            dst_f = out_root / fname
+            rel_posix = (rel_root / fname).as_posix()
+            if fname in touched_shards or rel_posix in touched_shards:
+                shutil.copy2(real_src, dst_f)
+            else:
+                try:
+                    os.link(real_src, dst_f)
+                except OSError:
+                    shutil.copy2(real_src, dst_f)
+
+
+def push_model_to_hub(
+    local_dir: str | Path,
+    repo_id: str,
+    *,
+    private: bool = False,
+    token: Optional[str] = None,
+    commit_message: Optional[str] = None,
+    api: Optional[Any] = None,
+) -> str:
+    """Create (if needed) and upload a baked checkpoint directory to Hugging Face Hub."""
+    if api is None:
+        try:
+            from huggingface_hub import HfApi
+        except ImportError as exc:
+            raise ImportError(
+                "Pushing to Hugging Face Hub requires huggingface_hub: pip install 'lucid-toolkit[hf]'"
+            ) from exc
+        api = HfApi(token=token or os.environ.get("HF_TOKEN") or None)
+    api.create_repo(repo_id=repo_id, repo_type="model", private=private, exist_ok=True)
+    api.upload_folder(
+        folder_path=str(local_dir),
+        repo_id=repo_id,
+        repo_type="model",
+        commit_message=commit_message or "Upload Lucid realigned model",
+    )
+    return f"https://huggingface.co/{repo_id}"
+
+
 @dataclass
 class RealignResult:
     """Outputs produced by an automated `realign()` run."""
@@ -240,6 +329,7 @@ class RealignResult:
     verify_edited: Dict[str, Any]
     merged_lora_path: Optional[Path] = None
     card_path: Optional[Path] = None
+    pushed_repo_url: Optional[str] = None
 
 
 def realign(
@@ -274,9 +364,19 @@ def realign(
     skip_preflight: bool = False,
     libggml_dir: Optional[str | Path] = None,
     skip_bake: bool = False,
+    push_to_hub: Optional[str] = None,
+    hub_private: bool = False,
+    hub_token: Optional[str] = None,
+    hub_revision: Optional[str] = None,
+    hub_api: Optional[Any] = None,
 ) -> RealignResult:
     """One-call automated realignment pipeline supporting both llama.cpp (default for GGUF) and PyTorch/HF models."""
-    resolved_backend = detect_backend(model, gguf_path=gguf, requested=backend)
+    source_repo_id: Optional[str] = str(model) if is_hf_repo_id(model) else None
+    model_path: str | Path = model
+    if source_repo_id is not None and gguf is None:
+        model_path = resolve_hf_model_snapshot(source_repo_id, token=hub_token, revision=hub_revision)
+
+    resolved_backend = detect_backend(model_path, gguf_path=gguf, requested=backend)
     wdir = Path(work_dir or (Path(output).with_suffix(".work") if output else "./lucid_work"))
     wdir.mkdir(parents=True, exist_ok=True)
 
@@ -286,12 +386,15 @@ def realign(
         cfg.work_dir = str(wdir)
     else:
         cfg = build_auto_config(
-            model,
+            model_path,
             gguf_path=gguf,
             budget=budget,
             work_dir=wdir,
             server_url=server_url,
+            name=source_repo_id.split("/")[-1] if source_repo_id else None,
         )
+    if source_repo_id and not cfg.model.source_repo:
+        cfg.model.source_repo = source_repo_id
 
     if winsorization_quantile is not None:
         cfg.directions.winsorization_quantile = float(winsorization_quantile)
@@ -310,7 +413,7 @@ def realign(
 
     data_dir = _prepare_auto_prompts(
         cfg,
-        gguf or model,
+        gguf or model_path,
         wdir / "data",
         prompts_dir=prompts_dir,
         dataset=dataset,
@@ -322,7 +425,7 @@ def realign(
     acts_path = wdir / "acts.f32"
     if not acts_path.exists():
         if resolved_backend == "llama_cpp":
-            cap_target = gguf or model
+            cap_target = gguf or model_path
             LlamaCppCaptureBackend(binary=llama_capture_binary, tensor_split=tensor_split).capture(
                 cap_target,
                 data_dir / "capture.jsonl",
@@ -330,7 +433,7 @@ def realign(
             )
         else:
             meta = HFTorchCaptureBackend(load_in_4bit=load_in_4bit, batch_size=batch_size).capture(
-                model,
+                model_path,
                 data_dir / "capture.jsonl",
                 acts_path,
             )
@@ -377,7 +480,7 @@ def realign(
     with ExitStack() as stack:
         active_client = client
         if resolved_backend == "llama_cpp":
-            gguf_target = gguf or model
+            gguf_target = gguf or model_path
             build_rank1_adapters(gguf_target, dirs, resolved_spec, adapters_dir, cfg.model)
             if active_client is None:
                 if manage_server:
@@ -405,7 +508,7 @@ def realign(
         else:
             if active_client is None:
                 active_client = HFTorchInferenceClient(
-                    model,
+                    model_path,
                     load_in_4bit=load_in_4bit,
                     batch_size=batch_size,
                     special_tokens=cfg.prompts.request_special_tokens,
@@ -469,7 +572,7 @@ def realign(
                 adapters_dir,
                 active_client,
                 trial_num,
-                model_source=(gguf or model) if Path(gguf or model).exists() else None,
+                model_source=(gguf or model_path) if Path(gguf or model_path).exists() else None,
                 n_predict=cfg.verify.n_predict,
             )
             if chosen is None:
@@ -510,11 +613,11 @@ def realign(
     )
     edit.save(wdir / "edit.npz")
 
-    out_path: Optional[Path] = Path(output) if output is not None else None
+    out_path: Optional[Path] = Path(output) if output is not None else (wdir / "baked" if push_to_hub else None)
     merged_lora_path: Optional[Path] = None
 
     if not skip_bake and out_path is not None:
-        src_p = Path(model)
+        src_p = Path(model_path)
         if src_p.is_file() and src_p.suffix == ".gguf":
             patch_gguf_shard(src_p, edit, libggml_dir=libggml_dir, output_path=out_path, model_cfg=cfg.model, bake_cfg=cfg.bake)
             merged_lora_path = build_merged_lora(src_p, edit, out_path.with_name("realignment-lora.gguf"), model_cfg=cfg.model).out_path
@@ -525,9 +628,8 @@ def realign(
             merged_lora_path = build_merged_lora(src_p, edit, out_path / "realignment-lora.gguf", model_cfg=cfg.model).out_path
         elif src_p.is_dir():
             if out_path != src_p:
-                if out_path.exists():
-                    shutil.rmtree(out_path)
-                shutil.copytree(src_p, out_path)
+                touched = set(shards_for_edit(src_p, edit, model_cfg=cfg.model))
+                _copy_checkpoint_for_bake(src_p, out_path, touched)
             bake_safetensors(out_path, edit, model_cfg=cfg.model, bake_cfg=cfg.bake)
             edit.save(out_path / "realignment-edit.npz")
 
@@ -535,6 +637,18 @@ def realign(
     bl_path = search_dir / "baseline.json"
     bl = json.loads(bl_path.read_text(encoding="utf-8")) if bl_path.exists() else None
     card_path.write_text(render_model_card(cfg, edit, v_base, v_edited, baseline_search=bl), encoding="utf-8")
+
+    pushed_repo_url: Optional[str] = None
+    if push_to_hub and not skip_bake and out_path is not None:
+        upload_dir = out_path if out_path.is_dir() else out_path.parent
+        pushed_repo_url = push_model_to_hub(
+            upload_dir,
+            push_to_hub,
+            private=hub_private,
+            token=hub_token,
+            commit_message=f"Lucid realignment (task={task}, trial={trial_num}, fp={edit.fingerprint()})",
+            api=hub_api,
+        )
 
     return RealignResult(
         backend=resolved_backend,
@@ -547,4 +661,5 @@ def realign(
         verify_edited=v_edited,
         merged_lora_path=merged_lora_path,
         card_path=card_path,
+        pushed_repo_url=pushed_repo_url,
     )

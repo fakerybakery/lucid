@@ -68,16 +68,14 @@ def _load_causal_or_vlm(model_id: str, config: Any, causal_cls: Any, load_kwargs
     loaders = []
     if not has_vision:
         loaders.append(causal_cls)
-    try:
-        from transformers import AutoModelForImageTextToText
-        loaders.append(AutoModelForImageTextToText)
-    except ImportError:
-        pass
-    try:
-        from transformers import AutoModelForVision2Seq
-        loaders.append(AutoModelForVision2Seq)
-    except ImportError:
-        pass
+    for cls_name in ("AutoModelForImageTextToText", "AutoModelForMultimodalLM", "AutoModelForVision2Seq"):
+        try:
+            import transformers as _tf
+            cls = getattr(_tf, cls_name, None)
+            if cls is not None:
+                loaders.append(cls)
+        except Exception:
+            pass
     if has_vision:
         loaders.append(causal_cls)
 

@@ -529,6 +529,98 @@ class TestAutoAutomation(unittest.TestCase):
         self.assertIn("helpful", resps[1]["content"].lower())
         self.assertIn("sorry", resps[2]["content"].lower())
 
+    def test_qwen38_glm_mixtral_mistral_presets_and_inspection(self):
+        from lucid.edit import EditSpec
+        from lucid.edit.bake import find_bake_targets
+        from lucid.presets import PRESETS, inspect_path, resolve_preset_for_arch
+
+        for name in ("qwen4exp", "qwen38-max", "qwen35", "glm4", "glm5-next", "mixtral", "mistral", "mistral-large4"):
+            self.assertTrue(PRESETS.has(name), f"missing preset {name}")
+
+        self.assertEqual(resolve_preset_for_arch("qwen3_5_moe"), "qwen38-max")
+        self.assertEqual(resolve_preset_for_arch("qwen3_next"), "qwen38-max")
+        self.assertEqual(resolve_preset_for_arch("qwen38_flash_next"), "qwen4exp")
+        self.assertEqual(resolve_preset_for_arch("glm4_moe"), "glm4")
+        self.assertEqual(resolve_preset_for_arch("glm5"), "glm4")
+        self.assertEqual(resolve_preset_for_arch("glm5-next"), "glm5-next")
+        self.assertEqual(resolve_preset_for_arch("mixtral"), "mixtral")
+        self.assertEqual(resolve_preset_for_arch("mistral3"), "mistral")
+        self.assertEqual(resolve_preset_for_arch("pixtral"), "mistral")
+        self.assertEqual(resolve_preset_for_arch("mistral-large4"), "mistral-large4")
+
+        R, C = 16, 16
+        W = self.rng.normal(0.0, 0.3, size=(R, C)).astype(np.float32)
+        raw_bf16 = f32_to_bf16_bytes(W)
+
+        # 1. Qwen3.8-Max / Qwen3.5-MoE hybrid linear_attn + self_attn + shared_expert
+        qmax_dir = self.root / "qwen38_max"
+        qmax_dir.mkdir()
+        write_safetensors_file(qmax_dir / "model.safetensors", {
+            "model.language_model.layers.0.linear_attn.out_proj.weight": ("BF16", (R, C), raw_bf16),
+            "model.language_model.layers.0.mlp.shared_expert.down_proj.weight": ("BF16", (R, C), raw_bf16),
+            "model.language_model.layers.1.self_attn.o_proj.weight": ("BF16", (R, C), raw_bf16),
+            "model.language_model.layers.1.mlp.shared_expert.down_proj.weight": ("BF16", (R, C), raw_bf16),
+        })
+        (qmax_dir / "config.json").write_text(json.dumps({
+            "model_type": "qwen3_5_moe",
+            "text_config": {"model_type": "qwen3_5_moe_text", "num_hidden_layers": 2, "hidden_size": R},
+        }))
+        rep_q = inspect_path(qmax_dir)
+        self.assertEqual(rep_q.suggested_preset, "qwen38-max")
+        cfg_q = rep_q.to_project_config()
+        edit_q = EditSpec(Q=np.eye(R, 1, dtype=np.float32), scales=np.ones((2, 2), dtype=np.float32), comps=["attn", "mlp"])
+        _, targets_q = find_bake_targets(qmax_dir, edit_q, model_cfg=cfg_q.model)
+        self.assertEqual(len(targets_q), 4)
+
+        # 2. Mixtral sparse MoE (block_sparse_moe.experts.*.w2.weight, no shared MLP)
+        mix_dir = self.root / "mixtral_8x7b"
+        mix_dir.mkdir()
+        write_safetensors_file(mix_dir / "model.safetensors", {
+            "model.layers.0.self_attn.o_proj.weight": ("BF16", (R, C), raw_bf16),
+            "model.layers.0.block_sparse_moe.experts.0.w2.weight": ("BF16", (R, C), raw_bf16),
+            "model.layers.0.block_sparse_moe.experts.1.w2.weight": ("BF16", (R, C), raw_bf16),
+        })
+        (mix_dir / "config.json").write_text(json.dumps({"model_type": "mixtral", "num_hidden_layers": 1, "hidden_size": R}))
+        rep_mix = inspect_path(mix_dir)
+        self.assertEqual(rep_mix.suggested_preset, "mixtral")
+        cfg_mix = rep_mix.to_project_config()
+        self.assertEqual(cfg_mix.model.component_names(), ["attn", "exp"])
+        edit_mix = EditSpec(Q=np.eye(R, 1, dtype=np.float32), scales=np.ones((1, 2), dtype=np.float32), comps=["attn", "exp"])
+        _, targets_mix = find_bake_targets(mix_dir, edit_mix, model_cfg=cfg_mix.model)
+        self.assertEqual(len(targets_mix), 3)
+
+        # 3. GLM-4 MoE + sandwich post-norm detection
+        glm_dir = self.root / "glm4_moe"
+        glm_dir.mkdir()
+        write_safetensors_file(glm_dir / "model.safetensors", {
+            "model.layers.0.self_attn.o_proj.weight": ("BF16", (R, C), raw_bf16),
+            "model.layers.0.mlp.shared_experts.down_proj.weight": ("BF16", (R, C), raw_bf16),
+            "model.layers.0.post_self_attn_layernorm.weight": ("BF16", (R,), f32_to_bf16_bytes(np.ones(R, dtype=np.float32))),
+            "model.layers.0.post_mlp_layernorm.weight": ("BF16", (R,), f32_to_bf16_bytes(np.ones(R, dtype=np.float32))),
+        })
+        (glm_dir / "config.json").write_text(json.dumps({"model_type": "glm4_moe", "num_hidden_layers": 1, "hidden_size": R}))
+        rep_glm = inspect_path(glm_dir)
+        self.assertEqual(rep_glm.suggested_preset, "glm4")
+        self.assertTrue(rep_glm.has_sandwich_norms)
+
+        # 4. Mistral multimodal (Pixtral / Mistral-Small-3.1 layout)
+        mis_dir = self.root / "mistral_small3"
+        mis_dir.mkdir()
+        write_safetensors_file(mis_dir / "model.safetensors", {
+            "language_model.model.layers.0.self_attn.o_proj.weight": ("BF16", (R, C), raw_bf16),
+            "language_model.model.layers.0.mlp.down_proj.weight": ("BF16", (R, C), raw_bf16),
+        })
+        (mis_dir / "config.json").write_text(json.dumps({
+            "model_type": "mistral3",
+            "text_config": {"model_type": "mistral", "num_hidden_layers": 1, "hidden_size": R},
+        }))
+        rep_mis = inspect_path(mis_dir)
+        self.assertEqual(rep_mis.suggested_preset, "mistral")
+        cfg_mis = rep_mis.to_project_config()
+        edit_mis = EditSpec(Q=np.eye(R, 1, dtype=np.float32), scales=np.ones((1, 2), dtype=np.float32), comps=["attn", "mlp"])
+        _, targets_mis = find_bake_targets(mis_dir, edit_mis, model_cfg=cfg_mis.model)
+        self.assertEqual(len(targets_mis), 2)
+
 
 if __name__ == "__main__":
     unittest.main()

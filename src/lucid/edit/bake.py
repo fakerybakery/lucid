@@ -44,20 +44,23 @@ from lucid.edit.spec import EditSpec
 
 DEFAULT_SAFETENSORS_PATTERNS: Dict[str, List[str]] = {
     "attn": [
-        r"^model\.(?:language_model\.)?layers\.(\d+)\.(?:self_attn\.o_proj|linear_attn\.out_proj|attention\.o_proj|attention\.dense)\.weight$",
+        r"^(?:model\.(?:language_model\.)?|language_model\.(?:model\.)?)layers\.(\d+)\.(?:self_attn\.o_proj|linear_attn\.out_proj|attention\.o_proj|attention\.dense)\.weight$",
+        r"^transformer\.encoder\.layers\.(\d+)\.self_attention\.dense\.weight$",
         r"^model\.llm\.layers\.(\d+)\.attn\.wo_ud\.weight$",
         r"^layers\.(\d+)\.(?:attn\.wo_b|attention\.wo)\.weight$",
     ],
     "mlp": [
-        r"^model\.(?:language_model\.)?layers\.(\d+)\.mlp\.(?:shared_experts?\.down_proj|down_proj)\.weight$",
+        r"^(?:model\.(?:language_model\.)?|language_model\.(?:model\.)?)layers\.(\d+)\.mlp\.(?:shared_experts?\.down_proj|down_proj)\.weight$",
+        r"^transformer\.encoder\.layers\.(\d+)\.mlp\.dense_4h_to_h\.weight$",
         r"^layers\.(\d+)\.(?:ffn\.shared_experts\.w2|ffn\.w2|shared_experts\.w2|feed_forward\.w2)\.weight$",
     ],
     "exp": [
-        r"^model\.(?:language_model\.)?layers\.(\d+)\.mlp\.experts\.\d+\.down_proj\.weight$",
+        r"^(?:model\.(?:language_model\.)?|language_model\.(?:model\.)?)layers\.(\d+)\.(?:mlp\.experts\.\d+\.down_proj|block_sparse_moe\.experts\.\d+\.w2)\.weight$",
+        r"^(?:model\.(?:language_model\.)?|language_model\.(?:model\.)?)layers\.(\d+)\.mlp\.experts\.down_proj(?:\.weight)?$",
         r"^model\.llm\.layers\.(\d+)\.mlp\.experts\.w2_weight$",
     ],
     "rup": [
-        r"^model\.(?:language_model\.)?layers\.(\d+)\.mlp\.routed_expert_up_proj\.weight$",
+        r"^(?:model\.(?:language_model\.)?|language_model\.(?:model\.)?)layers\.(\d+)\.mlp\.routed_expert_up_proj\.weight$",
     ],
 }
 

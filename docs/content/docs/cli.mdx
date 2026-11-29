@@ -37,6 +37,27 @@ Key flags:
 | `--tensor-split` | `None` | Multi-GPU layer split string (`-ts`) for `llama.cpp` |
 | `--skip-preflight` | `false` | Bypass pre-search LoRA routing check |
 | `--no-bake` | `false` | Stop after producing `edit.npz` |
+| `--push-to-hub` | `None` | Upload the baked checkpoint and model card to a Hugging Face repo ID |
+| `--private` | `false` | Create the destination Hub repo as private |
+| `--revision` | `None` | Optional source Hugging Face Hub branch/tag/commit |
+
+
+## Hugging Face Jobs (`lucid hf-job`)
+
+Run full abliteration remotely on Hugging Face Jobs from a source Hub model to a destination Hub repo:
+
+```bash
+lucid hf-job <source_model> <dest_repo> [options]
+```
+
+Subcommands:
+
+- `lucid hf-job run <source_model> <dest_repo>` (also works without typing `run`) - Submit a remote GPU job that downloads `<source_model>`, runs Lucid end-to-end, bakes the weights, and pushes to `<dest_repo>`.
+  - Key flags: `--flavor` (default `a100-large`), `--timeout` (default `4h`), `--budget`, `--task`, `--include-cn`, `--load-in-4bit`, `--batch-size`, `--winsorize`, `--private`, `--namespace`, `--lucid-source`, `--follow`, `--dry-run`, `--emit-script <path.py>`.
+- `lucid hf-job flavors` - List recommended HF Jobs GPU flavors and VRAM tiers.
+- `lucid hf-job status <job_id>` - Inspect job status and stage.
+- `lucid hf-job logs <job_id> [--follow]` - Fetch or stream job logs.
+- `lucid hf-job cancel <job_id>` - Cancel an active or queued job.
 
 
 ## Discovery and setup

@@ -17,7 +17,10 @@ from lucid.auto import (
     build_auto_config,
     detect_backend,
     infer_prompt_config,
+    is_hf_repo_id,
+    push_model_to_hub,
     realign,
+    resolve_hf_model_snapshot,
 )
 from lucid.capture import CAPTURE_BACKENDS, ActivationMeta, ActivationStore, CaptureBackend
 from lucid.data import (
@@ -60,6 +63,17 @@ from lucid.eval import (
     audit_verify_results,
     build_judge,
 )
+from lucid.infra import (
+    HF_JOB_FLAVORS,
+    HFJobHandle,
+    HFJobSpec,
+    cancel_hf_job,
+    inspect_hf_job,
+    render_hf_uv_script,
+    run_hf_job,
+    stream_hf_job_logs,
+    submit_hf_job,
+)
 from lucid.pipeline import RealignmentPipeline
 from lucid.presets import PRESETS, TASKS, ArchPreset, InspectionReport, TaskPreset, inspect_path
 from lucid.registry import Registry
@@ -100,6 +114,9 @@ __all__ = [
     "EXTRACTORS",
     "EditSpec",
     "FunctionJudge",
+    "HFJobHandle",
+    "HFJobSpec",
+    "HF_JOB_FLAVORS",
     "HFTorchInferenceClient",
     "InfraConfig",
     "InspectionReport",
@@ -136,6 +153,7 @@ __all__ = [
     "build_judge",
     "build_merged_lora",
     "build_rank1_adapters",
+    "cancel_hf_job",
     "compute_directions",
     "compute_pareto_front",
     "detect_backend",
@@ -144,16 +162,24 @@ __all__ = [
     "format_pareto_table",
     "gain_corrected_basis",
     "infer_prompt_config",
+    "inspect_hf_job",
     "inspect_path",
     "interactive_select_trial",
+    "is_hf_repo_id",
     "measure_kl_noise_floor",
     "patch_gguf_shard",
     "preflight_check_lora_routing",
+    "push_model_to_hub",
     "realign",
+    "render_hf_uv_script",
+    "resolve_hf_model_snapshot",
     "run_chat_repl",
+    "run_hf_job",
     "run_search",
     "select_pareto_knee",
     "shards_for_edit",
+    "stream_hf_job_logs",
+    "submit_hf_job",
     "verify_run",
     "winsorize_activations",
 ]

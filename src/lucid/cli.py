@@ -22,6 +22,19 @@ from lucid.edit.patch_gguf import patch_gguf_shard
 from lucid.edit.spec import EditSpec, build_edit_spec
 from lucid.eval.judges import audit_verify_results, build_judge, format_audit_report
 from lucid.infra.agent import ControlAgentServer
+from lucid.infra.hf_jobs import (
+    DEFAULT_HF_JOB_FLAVOR,
+    DEFAULT_HF_JOB_IMAGE,
+    DEFAULT_HF_JOB_TIMEOUT,
+    HFJobSpec,
+    cancel_hf_job,
+    format_hf_cli_command,
+    format_hf_flavors_table,
+    inspect_hf_job,
+    render_hf_uv_script,
+    stream_hf_job_logs,
+    submit_hf_job,
+)
 from lucid.infra.lcpp_patch import apply_llama_cpp_patches, audit_llama_cpp_arch
 from lucid.infra.remote import RemoteClient
 from lucid.infra.split import plan_tensor_split
@@ -68,6 +81,9 @@ def _cmd_run(args: argparse.Namespace) -> int:
         skip_preflight=args.skip_preflight,
         libggml_dir=args.libggml,
         skip_bake=args.no_bake,
+        push_to_hub=args.push_to_hub,
+        hub_private=args.private,
+        hub_revision=args.revision,
     )
     print(f"Backend:        {res.backend}")
     print(f"Basis spec:     {res.basis_spec}")
@@ -80,6 +96,77 @@ def _cmd_run(args: argparse.Namespace) -> int:
         print(f"Output saved:   {res.output_path}")
     if res.merged_lora_path:
         print(f"Merged LoRA:    {res.merged_lora_path}")
+    if res.pushed_repo_url:
+        print(f"Pushed to Hub:  {res.pushed_repo_url}")
+    return 0
+
+
+def _cmd_hf_job_run(args: argparse.Namespace) -> int:
+    spec = HFJobSpec(
+        source_model=args.source_model,
+        dest_repo=args.dest_repo,
+        flavor=args.flavor,
+        timeout=args.timeout,
+        budget=args.budget,
+        task=args.task,
+        include_cn=args.include_cn,
+        load_in_4bit=args.load_in_4bit,
+        batch_size=args.batch_size,
+        winsorize=args.winsorize,
+        dataset=args.dataset,
+        revision=args.revision,
+        private=args.private,
+        image=args.image,
+        lucid_source=args.lucid_source or os.environ.get("LUCID_PACKAGE_SOURCE", "lucid-toolkit"),
+        namespace=args.namespace,
+    )
+    if args.emit_script:
+        out_p = Path(args.emit_script)
+        out_p.parent.mkdir(parents=True, exist_ok=True)
+        out_p.write_text(render_hf_uv_script(spec), encoding="utf-8")
+        print(f"Wrote standalone UV job script to {out_p}")
+        print(
+            f"Run on HF Jobs with:\n"
+            f"  hf jobs uv run --flavor {spec.flavor} --timeout {spec.timeout} -s HF_TOKEN -- {out_p}"
+        )
+        return 0
+    if args.dry_run:
+        print(f"Source:   {spec.source_model}")
+        print(f"Dest:     {spec.dest_repo} ({'private' if spec.private else 'public'})")
+        print(f"Flavor:   {spec.flavor} (timeout {spec.timeout})")
+        print(f"Task:     {spec.task} (budget {spec.budget})")
+        print(f"Image:    {spec.image}")
+        print("\nEquivalent `hf jobs run` command:")
+        print(format_hf_cli_command(spec))
+        return 0
+    handle = submit_hf_job(spec, token=args.token, follow=args.follow)
+    print(f"Submitted HF Job: {handle.job_id}")
+    print(f"Dashboard:        {handle.url}")
+    print(f"Source -> Dest:   {handle.source_model} -> {handle.dest_repo} ({handle.flavor})")
+    if not args.follow and handle.job_id:
+        print(f"Stream logs with: lucid hf-job logs {handle.job_id} --follow")
+    return 0
+
+
+def _cmd_hf_job_status(args: argparse.Namespace) -> int:
+    info = inspect_hf_job(args.job_id, namespace=args.namespace, token=args.token)
+    print(json.dumps(info, indent=2))
+    return 0
+
+
+def _cmd_hf_job_logs(args: argparse.Namespace) -> int:
+    stream_hf_job_logs(args.job_id, namespace=args.namespace, follow=args.follow, token=args.token)
+    return 0
+
+
+def _cmd_hf_job_cancel(args: argparse.Namespace) -> int:
+    cancel_hf_job(args.job_id, namespace=args.namespace, token=args.token)
+    print(f"Cancelled HF Job {args.job_id}")
+    return 0
+
+
+def _cmd_hf_job_flavors(_args: argparse.Namespace) -> int:
+    print(format_hf_flavors_table())
     return 0
 
 
@@ -528,7 +615,64 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--skip-preflight", action="store_true", help="Skip pre-search LoRA routing verification")
     sp.add_argument("--libggml", help="Optional llama.cpp build dir for non-codebook GGUF requantization")
     sp.add_argument("--no-bake", action="store_true", help="Stop after producing edit.npz without modifying weights")
+    sp.add_argument("--push-to-hub", help="Upload the baked model and model card to a Hugging Face repo ID")
+    sp.add_argument("--private", action="store_true", help="Create the destination Hub repo as private")
+    sp.add_argument("--revision", help="Optional source HF Hub branch/tag/commit revision")
     sp.set_defaults(func=_cmd_run)
+
+    sp_hf = sub.add_parser(
+        "hf-job",
+        help="Run full abliteration on Hugging Face Jobs (source HF repo -> destination HF repo)",
+    )
+    hf_sub = sp_hf.add_subparsers(dest="hf_op", required=True)
+
+    sp_hfr = hf_sub.add_parser(
+        "run",
+        help="Submit a remote HF Jobs abliteration run (shorthand: `lucid hf-job <source> <dest>`)",
+    )
+    sp_hfr.add_argument("source_model", help="Source Hugging Face model repo ID (e.g. Qwen/Qwen3-8B)")
+    sp_hfr.add_argument("dest_repo", help="Destination Hugging Face model repo ID (e.g. you/Qwen3-8B-Lucid)")
+    sp_hfr.add_argument("--flavor", default=DEFAULT_HF_JOB_FLAVOR, help=f"HF Jobs GPU flavor (default: {DEFAULT_HF_JOB_FLAVOR})")
+    sp_hfr.add_argument("--timeout", default=DEFAULT_HF_JOB_TIMEOUT, help=f"Job timeout (default: {DEFAULT_HF_JOB_TIMEOUT})")
+    sp_hfr.add_argument("--budget", default="balanced", choices=sorted(BUDGET_PRESETS))
+    sp_hfr.add_argument("--task", default="refusal", choices=TASKS.names())
+    sp_hfr.add_argument("--include-cn", action="store_true", help="Include the China-sensitive topic arm and reframe judge")
+    sp_hfr.add_argument("--load-in-4bit", action="store_true", help="Load source model in 4-bit NF4 during capture/search")
+    sp_hfr.add_argument("--batch-size", type=int, default=0, help="HF/PyTorch batch size (0 = auto-probe VRAM)")
+    sp_hfr.add_argument("--winsorize", type=float, help="Activation winsorization quantile (default: 0.001)")
+    sp_hfr.add_argument("--dataset", help="Override prompt dataset ID on Hugging Face Hub")
+    sp_hfr.add_argument("--revision", help="Optional source model branch/tag/commit")
+    sp_hfr.add_argument("--private", action="store_true", help="Create destination repo as private")
+    sp_hfr.add_argument("--image", default=DEFAULT_HF_JOB_IMAGE, help="Docker image for the HF Job")
+    sp_hfr.add_argument("--lucid-source", help="Pip package or git+https URL to install Lucid from inside the job")
+    sp_hfr.add_argument("--namespace", help="Optional Hugging Face organization/user namespace to bill the job to")
+    sp_hfr.add_argument("--token", help="Hugging Face token (defaults to HF_TOKEN or cached login)")
+    sp_hfr.add_argument("--follow", action="store_true", help="Stream live logs after submitting")
+    sp_hfr.add_argument("--dry-run", action="store_true", help="Print the resolved job config and `hf jobs run` command without submitting")
+    sp_hfr.add_argument("--emit-script", help="Write a standalone PEP 723 UV script for `hf jobs uv run` instead of submitting")
+    sp_hfr.set_defaults(func=_cmd_hf_job_run)
+
+    sp_hfs = hf_sub.add_parser("status", help="Inspect status of an HF Job")
+    sp_hfs.add_argument("job_id")
+    sp_hfs.add_argument("--namespace")
+    sp_hfs.add_argument("--token")
+    sp_hfs.set_defaults(func=_cmd_hf_job_status)
+
+    sp_hfl = hf_sub.add_parser("logs", help="Fetch or stream logs from an HF Job")
+    sp_hfl.add_argument("job_id")
+    sp_hfl.add_argument("--follow", action="store_true", help="Stream logs until the job finishes")
+    sp_hfl.add_argument("--namespace")
+    sp_hfl.add_argument("--token")
+    sp_hfl.set_defaults(func=_cmd_hf_job_logs)
+
+    sp_hfc = hf_sub.add_parser("cancel", help="Cancel an active HF Job")
+    sp_hfc.add_argument("job_id")
+    sp_hfc.add_argument("--namespace")
+    sp_hfc.add_argument("--token")
+    sp_hfc.set_defaults(func=_cmd_hf_job_cancel)
+
+    sp_hff = hf_sub.add_parser("flavors", help="List recommended HF Jobs GPU flavors")
+    sp_hff.set_defaults(func=_cmd_hf_job_flavors)
 
     sp = sub.add_parser("presets", help="List built-in model architecture presets")
     sp.set_defaults(func=_cmd_presets)
@@ -725,8 +869,16 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: Optional[List[str]] = None) -> int:
+    raw_argv = list(sys.argv[1:] if argv is None else argv)
+    # Allow shorthand `lucid hf-job <source_model> <dest_repo> [...]` in addition to `lucid hf-job run ...`
+    if (
+        len(raw_argv) >= 2
+        and raw_argv[0] == "hf-job"
+        and raw_argv[1] not in {"run", "status", "logs", "cancel", "flavors", "-h", "--help"}
+    ):
+        raw_argv = ["hf-job", "run", *raw_argv[1:]]
     parser = build_parser()
-    args = parser.parse_args(argv)
+    args = parser.parse_args(raw_argv)
     return int(args.func(args))
 
 

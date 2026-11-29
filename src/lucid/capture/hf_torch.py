@@ -104,7 +104,13 @@ class HFTorchCaptureBackend(CaptureBackend):
                     batch = prompts[start : start + bsz_run]
                     bsz = len(batch)
                     batch_buf = np.zeros((bsz, n_points, n_embd), dtype=np.float32)
-                    enc = tokenizer(batch, return_tensors="pt", padding=True, add_special_tokens=False)
+                    enc = tokenizer(
+                        batch,
+                        return_tensors="pt",
+                        padding=True,
+                        add_special_tokens=False,
+                        return_token_type_ids=False,
+                    )
                     first_dev = next(model.parameters()).device
                     enc = {k: v.to(first_dev) for k, v in enc.items()}
                     model(**enc, use_cache=False)
@@ -113,6 +119,9 @@ class HFTorchCaptureBackend(CaptureBackend):
         finally:
             for h in handles:
                 h.remove()
+            del model
+            if torch.cuda.is_available():
+                torch.cuda.empty_cache()
 
         meta = ActivationMeta(
             n_prompts=n_prompts,

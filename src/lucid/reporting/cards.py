@@ -40,7 +40,20 @@ def render_model_card(
                 f"{float(vals.min()):.3f}–{float(vals.max()):.3f} |"
             )
 
-    lines = [
+    lines: List[str] = []
+    src_repo = (cfg.model.source_repo or "").strip()
+    if "/" in src_repo and not src_repo.startswith(("/", ".", "~")):
+        lines.extend([
+            "---",
+            f"base_model: {src_repo}",
+            "tags:",
+            "- lucid",
+            "- abliterated",
+            "---",
+            "",
+        ])
+
+    lines.extend([
         f"# {cfg.model.name} (Realigned with Lucid)",
         "",
         f"Base model: `{cfg.model.source_repo or cfg.model.name}` (`{cfg.model.arch}`, {cfg.model.n_layer} layers, `n_embd={cfg.model.n_embd}`).",
@@ -63,7 +76,7 @@ def render_model_card(
         "|---|---|---|",
         *active_rows,
         "",
-    ]
+    ])
 
     if gguf_variant and quant_table_md:
         lines.extend(["## GGUF Files", "", quant_table_md.strip(), ""])

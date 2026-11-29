@@ -106,6 +106,53 @@ lucid chat ./lucid_work --trial 14
 
 When using the `hf_torch` backend, pass `--load-in-4bit` to load the model in NF4 via `bitsandbytes` during capture and search, while still baking the final edit into the full-precision safetensors checkpoint on disk. Vision-language models (such as Gemma 3, Qwen2.5-VL, and Pixtral) are detected automatically via `AutoModelForImageTextToText` and their nested text decoder layers are hooked directly. Batch sizes default to automatic CUDA OOM probing (`--batch-size 0`), or you can pass an explicit integer.
 
+### Running on Hugging Face Jobs (`lucid hf-job`)
+
+If you don't have a local GPU, you can launch a full end-to-end abliteration from a source Hugging Face repo to a destination Hugging Face repo with a single command:
+
+```bash
+# Make sure you're logged in first (`hf auth login` or `export HF_TOKEN=hf_...`)
+lucid hf-job Qwen/Qwen3-8B your-username/Qwen3-8B-Lucid --flavor a100-large --follow
+```
+
+Lucid spins up a GPU worker on Hugging Face Jobs, pulls the source model, runs capture, search, verification, and error-diffused baking, writes a model card linked to `base_model`, and pushes the resulting checkpoint to your destination repo.
+
+Useful options:
+
+```bash
+# See recommended GPU flavors and VRAM tiers
+lucid hf-job flavors
+
+# Fit a larger model on a single A100 using 4-bit search + full-precision baking
+lucid hf-job Qwen/Qwen3-32B your-username/Qwen3-32B-Lucid --flavor a100-large --load-in-4bit --private
+
+# Preview the job spec and equivalent `hf jobs run` command without submitting
+lucid hf-job Qwen/Qwen3-8B your-username/Qwen3-8B-Lucid --dry-run
+
+# Or emit a standalone PEP 723 UV script for `hf jobs uv run`
+lucid hf-job Qwen/Qwen3-8B your-username/Qwen3-8B-Lucid --emit-script run_lucid.py
+
+# Check status, stream logs, or cancel later
+lucid hf-job status <job_id>
+lucid hf-job logs <job_id> --follow
+lucid hf-job cancel <job_id>
+```
+
+Or trigger it from Python:
+
+```python
+import lucid
+
+job = lucid.run_hf_job(
+    "Qwen/Qwen3-8B",
+    "your-username/Qwen3-8B-Lucid",
+    flavor="a100-large",
+    budget="balanced",
+    follow=True,
+)
+print(job.url)
+```
+
 ### Targeting a custom behavior
 
 You can target any contrastive behavior by supplying two plain-text files (one prompt per line):

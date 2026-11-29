@@ -221,7 +221,13 @@ class HFTorchInferenceClient:
             with torch.no_grad():
                 for start in range(0, len(prompts), bsz):
                     chunk = list(prompts[start : start + bsz])
-                    enc = self.tokenizer(chunk, return_tensors="pt", padding=True, add_special_tokens=False)
+                    enc = self.tokenizer(
+                        chunk,
+                        return_tensors="pt",
+                        padding=True,
+                        add_special_tokens=False,
+                        return_token_type_ids=False,
+                    )
                     enc = {k: v.to(self._first_device) for k, v in enc.items()}
                     prompt_len = enc["input_ids"].shape[1]
 

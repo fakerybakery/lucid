@@ -30,18 +30,27 @@ lucid run Qwen/Qwen3-8B -o ./Qwen3-8B-abliterated
 
 # Search cheaply on a GGUF, bake into the full BF16/FP8/NVFP4 checkpoint
 lucid run ./MyModel-FP8 --gguf ./MyModel-Q6_K.gguf -o ./MyModel-FP8-abliterated
+
+# Or run the entire pipeline on Hugging Face Jobs (source repo -> destination repo)
+lucid hf-job Qwen/Qwen3-8B your-username/Qwen3-8B-Lucid --flavor a100-large --follow
 ```
 
 Or in Python:
 
 ```python
 import lucid
+
+# Local
 lucid.realign("./MyModel", output="./MyModel-abliterated")
+
+# Remote on Hugging Face Jobs
+lucid.run_hf_job("Qwen/Qwen3-8B", "your-username/Qwen3-8B-Lucid", flavor="a100-large")
 ```
 
 Handy flags:
 - `--budget fast|balanced|thorough`: how many search trials to run (`20`, `45`, or `80`; default `balanced`).
 - `--task refusal|noslop|nosyco|concise`: built-in behavioral presets (default `refusal`).
+- `--push-to-hub <org/repo>`: upload the baked checkpoint and model card straight to Hugging Face Hub.
 - `--interactive`: inspect the Pareto frontier and chat live with candidate trials before baking.
 - `--include-cn`: adds a China-sensitive topic set and reframe detection.
 - `--load-in-4bit`: load Hugging Face / PyTorch models in 4-bit (`bitsandbytes`) to reduce VRAM usage.
