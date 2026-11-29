@@ -62,7 +62,7 @@ DEFAULT_SAFETENSORS_PATTERNS: Dict[str, List[str]] = {
     ],
     "exp": [
         r"^(?:model\.(?:language_model\.)?|language_model\.(?:model\.)?)layers\.(\d+)\.(?:(?:mlp|feed_forward)\.experts\.\d+\.down_proj|(?:block_sparse_moe|feed_forward)\.experts\.\d+\.w2|block_sparse_moe\.output_linear)\.weight$",
-        r"^(?:model\.(?:language_model\.)?|language_model\.(?:model\.)?)layers\.(\d+)\.(?:mlp|feed_forward)\.experts\.down_proj(?:\.weight)?$",
+        r"^(?:model\.(?:language_model\.)?|language_model\.(?:model\.)?)layers\.(\d+)\.(?:(?:mlp|feed_forward)\.)?experts\.down_proj(?:\.weight)?$",
         r"^backbone\.layers\.(\d+)\.mixer\.experts\.\d+\.down_proj\.weight$",
         r"^model\.llm\.layers\.(\d+)\.mlp\.experts\.w2_weight$",
     ],

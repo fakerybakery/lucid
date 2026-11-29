@@ -24,7 +24,7 @@ T = TypeVar("T")
 R = TypeVar("R")
 
 _VLLM_FUSED_EXP_PATTERNS: Tuple[str, ...] = (
-    r"^(?:model\.(?:language_model\.)?|language_model\.(?:model\.)?)layers\.(\d+)\.(?:mlp|feed_forward|block_sparse_moe)\.experts$",
+    r"^(?:model\.(?:language_model\.)?|language_model\.(?:model\.)?)layers\.(\d+)\.(?:(?:mlp|feed_forward|block_sparse_moe)\.)?experts$",
     r"^backbone\.layers\.(\d+)\.mixer\.experts$",
 )
 
@@ -123,7 +123,7 @@ def _collect_post_norm_gains(
                 g = param.detach().float().cpu().numpy().ravel()
                 owner = mod_by_name.get(pname.rsplit(".", 1)[0])
                 cls_name = type(owner).__name__.lower() if owner is not None else ""
-                if ("gemma" in cls_name and "rmsnorm" in cls_name) or bool(getattr(owner, "zero_centered", False)):
+                if ("gemma" in cls_name and "gemma4" not in cls_name and "rmsnorm" in cls_name) or bool(getattr(owner, "zero_centered", False)):
                     g = g + 1.0
                 gains[(int(m.group(1)), cname)] = g
     return gains

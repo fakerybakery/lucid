@@ -34,7 +34,8 @@ Presets supply writer tensor patterns (GGUF and safetensors), post-norm gain rul
 | `qwen35` | Qwen3.5 / Qwen3.8-27B hybrid dense | `attn`, `mlp` | Includes `.ssm_out.weight` and `linear_attn.out_proj` |
 | `qwen38-max` | Qwen3.8-Max / Qwen3.5-MoE / Qwen3-Next | `attn`, `mlp` | Hybrid linear/full-attn MoE with `enable_thinking` modes |
 | `qwen4exp` | Qwen3.8-Flash-Next hybrid MoE | `attn`, `mlp` | Includes `.ssm_out.weight` + hyper-connection capture |
-| `gemma` | Google Gemma 2 / Gemma 3 / Gemma 3n / Gemma 4 / PaliGemma | `attn`, `mlp`, `exp` | Sandwich post-norm gain correction (`use_post_norm_gains = true`), VLM + MoE |
+| `gemma` | Google Gemma 2 / Gemma 3 / Gemma 3n / PaliGemma | `attn`, `mlp`, `exp` | Sandwich post-norm gain correction (`use_post_norm_gains = true`), VLM + MoE |
+| `gemma4` | Google Gemma 4 (E2B / E4B / 26B-A4B / 31B) | `attn`, `mlp`, `exp` | `<channel\|>` thinking delimiter, `enable_thinking` modes, fused MoE `experts.down_proj`, sandwich norms |
 | `deepseek` | DeepSeek-V2 / V3 / R1 / Kimi-K2 / ERNIE-4.5-MoE | `attn`, `mlp` | MLA `self_attn.o_proj`, `shared_experts.down_proj`, FP8 `_scale_inv` |
 | `deepseek-v4` | DeepSeek-V4 MoE | `attn`, `mlp` | UE8M0 FP8 `.scale` layout (`attn.wo_b`, `shared_experts.w2`) |
 | `gpt-oss` | OpenAI gpt-oss-20B / 120B | `attn`, `exp` | Routed-only MoE, Harmony `<\|channel\|>final<\|message\|>`, `reasoning_effort` |

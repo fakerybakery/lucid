@@ -101,12 +101,12 @@ class HFTorchInferenceClient:
                         g = param.detach().float().cpu().numpy().ravel()
                         owner = mod_by_name.get(pname.rsplit(".", 1)[0])
                         cls_name = type(owner).__name__.lower() if owner is not None else ""
-                        if ("gemma" in cls_name and "rmsnorm" in cls_name) or bool(getattr(owner, "zero_centered", False)):
+                        if ("gemma" in cls_name and "gemma4" not in cls_name and "rmsnorm" in cls_name) or bool(getattr(owner, "zero_centered", False)):
                             g = g + 1.0
                         gains_by_slot[(int(m.group(1)), cname)] = g
 
         fused_exp_pats = [
-            re.compile(r"^(?:model\.(?:language_model\.)?|language_model\.(?:model\.)?)layers\.(\d+)\.(?:mlp|feed_forward|block_sparse_moe)\.experts$"),
+            re.compile(r"^(?:model\.(?:language_model\.)?|language_model\.(?:model\.)?)layers\.(\d+)\.(?:(?:mlp|feed_forward|block_sparse_moe)\.)?experts$"),
             re.compile(r"^backbone\.layers\.(\d+)\.mixer\.experts$"),
         ]
         layer_lo = model_cfg.layer_lo

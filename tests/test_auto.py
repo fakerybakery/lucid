@@ -643,7 +643,7 @@ class TestAutoAutomation(unittest.TestCase):
             "gemma2": "gemma",
             "gemma3": "gemma",
             "gemma3n": "gemma",
-            "gemma4": "gemma",
+            "gemma4": "gemma4",
             "qwen3_vl": "qwen3",
             "qwen3_moe": "qwen3-moe",
             "deepseek_v3": "deepseek",

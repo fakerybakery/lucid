@@ -76,7 +76,7 @@ def _std_exp(extra_st: List[str] | None = None,
         "gguf_suffixes": [".ffn_down_exps.weight"],
         "safetensors_patterns": [
             r"^(?:model\.(?:language_model\.)?|language_model\.(?:model\.)?)layers\.(\d+)\.(?:mlp|feed_forward)\.experts\.\d+\.down_proj\.weight$",
-            r"^(?:model\.(?:language_model\.)?|language_model\.(?:model\.)?)layers\.(\d+)\.(?:mlp|feed_forward)\.experts\.down_proj(?:\.weight)?$",
+            r"^(?:model\.(?:language_model\.)?|language_model\.(?:model\.)?)layers\.(\d+)\.(?:(?:mlp|feed_forward)\.)?experts\.down_proj(?:\.weight)?$",
             *(extra_st or []),
         ],
         "post_norm_gguf_suffix": post_norm_gguf,
@@ -381,7 +381,7 @@ PRESETS.register("qwen3-moe", ArchPreset(
 PRESETS.register("gemma", ArchPreset(
     name="gemma",
     arch="gemma3",
-    description="Google Gemma 2 / Gemma 3 / Gemma 3n / Gemma 4 / PaliGemma with sandwich post-norm gains",
+    description="Google Gemma 2 / Gemma 3 / Gemma 3n / PaliGemma with sandwich post-norm gains",
     components=[
         _std_attn(
             post_norm_gguf=".post_attention_norm.weight",
@@ -400,6 +400,36 @@ PRESETS.register("gemma", ArchPreset(
         ),
     ],
     use_post_norm_gains=True,
+))
+
+PRESETS.register("gemma4", ArchPreset(
+    name="gemma4",
+    arch="gemma4",
+    description="Google Gemma 4 dense and MoE (E2B / E4B / 26B-A4B / 31B) with <channel|> thinking and sandwich norms",
+    components=[
+        _std_attn(
+            post_norm_gguf=".post_attention_norm.weight",
+            post_norm_st=_SANDWICH_ATTN_NORM_ST,
+            label="attn o_proj (gain-corrected)",
+        ),
+        _std_mlp(
+            post_norm_gguf=".post_ffw_norm.weight",
+            post_norm_st=_SANDWICH_FFW_NORM_ST,
+            label="MLP down_proj (gain-corrected)",
+        ),
+        _std_exp(
+            post_norm_gguf=".post_ffw_norm.weight",
+            post_norm_st=_SANDWICH_FFW_NORM_ST,
+            label="routed experts down_proj (gain-corrected)",
+        ),
+    ],
+    use_post_norm_gains=True,
+    end_think_token="<channel|>",
+    request_special_tokens=True,
+    default_modes={
+        "chat": {"template_kwargs": {"enable_thinking": False}},
+        "think": {"template_kwargs": {"enable_thinking": True}},
+    },
 ))
 
 PRESETS.register("deepseek", ArchPreset(
@@ -777,8 +807,8 @@ ARCH_TO_PRESET: Dict[str, str] = {
     "gemma3_text": "gemma",
     "gemma3n": "gemma",
     "gemma3n_text": "gemma",
-    "gemma4": "gemma",
-    "gemma4_text": "gemma",
+    "gemma4": "gemma4",
+    "gemma4_text": "gemma4",
     "paligemma": "gemma",
     "recurrentgemma": "gemma",
     # DeepSeek / Kimi / shared-expert MoEs
