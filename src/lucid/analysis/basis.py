@@ -165,7 +165,12 @@ def auto_basis_spec(
 def _build_local_basis(dirs: DirectionSet, spec: str) -> BasisResult:
     """Build a layer-local orthonormal basis `(n_layer, n_embd, K)` so each layer erases only its own refusal subspace."""
     parts = spec.split(":")
-    fams_default = [f for f in ("chat", "think", "cn") if f in dirs.directions] or [dirs.families[0]]
+    # Include language-specific mode families (ru_chat/ru_think, cn_chat/cn_think, ...)
+    # so bilingual prompt sets contribute to the default layer-local subspace.
+    fams_default = [
+        f for f in dirs.directions
+        if f in ("chat", "think", "cn") or f.endswith("_chat") or f.endswith("_think")
+    ] or [dirs.families[0]]
 
     K: Optional[int] = None
     win = 1
@@ -353,6 +358,11 @@ def gain_corrected_basis(Q: np.ndarray, gain: Optional[np.ndarray]) -> np.ndarra
     If a writer's output passes through RMSNorm(x) * g before entering the residual stream,
     removing P from W gives W' = W - s P P^T W. For s = 1, P^T W' = 0; since g ⊙ Q lies in
     span(P), we have Q^T (g ⊙ W'x) = (g ⊙ Q)^T (W'x) = 0 (up to scalar RMS normalization).
+
+    GigaChat 4's `GigaChat4GatedNorm` additionally multiplies by an input-dependent
+    sigmoid gate: `2 * w * rmsnorm(y) * gate`.  As in the public GC4 recipe
+    (`Q = qr(B * w)`), this correction uses the post-norm weight `w` only; the gate
+    is not part of the fixed basis and the constant 2 does not affect orthogonality.
     """
     Q64 = np.asarray(Q, dtype=np.float64)
     if gain is None:

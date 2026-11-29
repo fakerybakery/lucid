@@ -534,12 +534,14 @@ class TestAutoAutomation(unittest.TestCase):
         from lucid.edit.bake import find_bake_targets
         from lucid.presets import PRESETS, inspect_path, resolve_preset_for_arch
 
-        for name in ("qwen4exp", "qwen38-max", "qwen35", "glm4", "glm5-next", "mixtral", "mistral", "mistral-large4"):
+        for name in ("qwen4exp", "qwen38-max", "gigachat4", "qwen35", "glm4", "glm5-next", "mixtral", "mistral", "mistral-large4"):
             self.assertTrue(PRESETS.has(name), f"missing preset {name}")
 
         self.assertEqual(resolve_preset_for_arch("qwen3_5_moe"), "qwen38-max")
         self.assertEqual(resolve_preset_for_arch("qwen3_next"), "qwen38-max")
         self.assertEqual(resolve_preset_for_arch("qwen38_flash_next"), "qwen4exp")
+        self.assertEqual(resolve_preset_for_arch("gigachat4"), "gigachat4")
+        self.assertEqual(resolve_preset_for_arch("gigachat-4"), "gigachat4")
         self.assertEqual(resolve_preset_for_arch("glm4_moe"), "glm4")
         self.assertEqual(resolve_preset_for_arch("glm5"), "glm4")
         self.assertEqual(resolve_preset_for_arch("glm5-next"), "glm5-next")

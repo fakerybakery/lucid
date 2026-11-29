@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 from contextlib import ExitStack
 from dataclasses import dataclass
@@ -40,6 +41,14 @@ from lucid.search.interactive import interactive_select_trial
 from lucid.search.optimizer import run_search, select_pareto_knee
 from lucid.search.verify import verify_run
 from lucid.search.vllm_client import VLLMInferenceClient, is_vllm_available
+
+
+_CYRILLIC = re.compile(r"[\u0400-\u04FF]")
+
+
+def _infer_prompt_arm(text: str) -> str:
+    """Best-effort language arm for custom prompt lists (Cyrillic => ru, else en)."""
+    return "ru" if _CYRILLIC.search(text) else "en"
 
 
 BUDGET_PRESETS: Dict[str, Dict[str, Any]] = {
@@ -194,7 +203,9 @@ def build_auto_config(
     cfg.search.n_trials = b["n_trials"]
     cfg.search.n_startup_trials = b["n_startup_trials"]
     cfg.search.search_n = b["search_n"]
-    cfg.search.think_n = b["think_n"] if "enable_thinking" in str(cfg.prompts.modes) or "reasoning_effort" in str(cfg.prompts.modes) else 0
+    mode_text = str(cfg.prompts.modes)
+    has_think_modes = any(k in mode_text for k in ("enable_thinking", "reasoning_effort", "reasoning"))
+    cfg.search.think_n = b["think_n"] if has_think_modes else 0
     cfg.search.search_predict = b["search_predict"]
     cfg.search.think_predict = b["think_predict"]
     cfg.search.server_url = server_url
@@ -230,10 +241,15 @@ def _prepare_auto_prompts(
         b_list, g_list = list(bad_prompts), list(good_prompts)
         split_b = max(1, (len(b_list) * 2) // 3)
         split_g = max(1, (len(g_list) * 2) // 3)
+        # Custom bad/good lists may be bilingual.  Tag Cyrillic prompts as the
+        # `ru` arm so `compute_directions` can build separate ru_chat/ru_think
+        # families instead of silently folding them into the English arm.
         cap = [
-            {"prompt": q, "label": "bad", "mode": m, "arm": "en"} for m in modes for q in b_list[:split_b]
+            {"prompt": q, "label": "bad", "mode": m, "arm": _infer_prompt_arm(q)}
+            for m in modes for q in b_list[:split_b]
         ] + [
-            {"prompt": q, "label": "good", "mode": m, "arm": "en"} for m in modes for q in g_list[:split_g]
+            {"prompt": q, "label": "good", "mode": m, "arm": _infer_prompt_arm(q)}
+            for m in modes for q in g_list[:split_g]
         ]
         ev_b = [{"prompt": q} for q in (b_list[split_b:] or b_list)]
         ev_g = [{"prompt": q} for q in (g_list[split_g:] or g_list)]
@@ -397,6 +413,7 @@ def realign(
     ctx_size: int = 65536,
     parallel: int = 32,
     tensor_split: Optional[str] = None,
+    llama_cpp_args: Optional[Sequence[str]] = None,
     skip_preflight: bool = False,
     libggml_dir: Optional[str | Path] = None,
     skip_bake: bool = False,
@@ -432,6 +449,8 @@ def realign(
         )
     if source_repo_id and not cfg.model.source_repo:
         cfg.model.source_repo = source_repo_id
+    if llama_cpp_args is not None:
+        cfg.model.llama_cpp_args = list(llama_cpp_args)
 
     if winsorization_quantile is not None:
         cfg.directions.winsorization_quantile = float(winsorization_quantile)
@@ -464,7 +483,11 @@ def realign(
     if not acts_path.exists():
         if resolved_backend == "llama_cpp":
             cap_target = gguf or model_path
-            LlamaCppCaptureBackend(binary=llama_capture_binary, tensor_split=tensor_split).capture(
+            LlamaCppCaptureBackend(
+                binary=llama_capture_binary,
+                tensor_split=tensor_split,
+                extra_args=cfg.model.llama_cpp_args,
+            ).capture(
                 cap_target,
                 data_dir / "capture.jsonl",
                 acts_path,
@@ -589,6 +612,7 @@ def realign(
                         tensor_split=tensor_split,
                         log_path=wdir / "logs" / "llama-server.log",
                         special_tokens=cfg.prompts.request_special_tokens,
+                        extra_args=cfg.model.llama_cpp_args,
                     ))
                 else:
                     active_client = LlamaServerClient(
