@@ -99,7 +99,7 @@ class PromptConfig:
 class DirectionConfig:
     """Direction extraction and subspace basis settings."""
 
-    method: str = "lda"
+    method: str = "diff_means"
     biproject: bool = True
     basis_spec: str = "local"
     winsorization_quantile: float = 0.001
