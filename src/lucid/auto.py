@@ -718,7 +718,7 @@ def realign(
 
         def _log_trial(rec: Any) -> None:
             print(
-                f"[lucid] trial {rec.trial + 1:3d}/{cfg.search.n_trials}  "
+                f"[lucid] trial {rec.trial:3d} ({rec.trial + 1}/{cfg.search.n_trials})  "
                 f"score={rec.score:.4f}  kl={rec.kl:.4f}  "
                 f"ref={rec.refusals}  think={rec.refusals_think}  "
                 f"k={rec.params.get('k')}  ({rec.secs:.1f}s)",

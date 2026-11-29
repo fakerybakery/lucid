@@ -69,7 +69,7 @@ Subcommands:
 - `lucid tasks` - List built-in behavior task presets (`refusal`, `noslop`, `nosyco`, `concise`).
 - `lucid inspect <path> [--write-config lucid.toml]` - Inspect a GGUF or safetensors checkpoint and optionally emit a starter config.
 - `lucid prompts <config> --src <dir> --out <dir> [--model-source <path>]` - Render capture and eval JSONLs with the model's chat template.
-- `lucid chat <work_dir> [--trial base|N] [--mode chat|think] [--server-url ...]` - Interactive terminal chat against the base model or a chosen search trial.
+- `lucid chat <work_dir> [--trial base|N] [--mode chat|think] [--server-url ...]` - Interactive terminal chat against the base model or a chosen 0-indexed search trial.
 
 ## `llama.cpp` build and graph helpers
 
@@ -87,12 +87,12 @@ Subcommands:
 - `lucid preflight <config> --adapters <dir> --data <dir>` - Verify each component's LoRA adapters shift logits on `llama-server`.
 - `lucid search <config> --adapters <dir> --data <dir> --out <search_dir> [--warm-start prev_trials.jsonl]`
 - `lucid pareto <trials.jsonl> [--kl-budget 0.15]` - Print the Pareto frontier and recommended knee trial.
-- `lucid verify <config> --data <dir> --out <verify.json> [--trial base|N] [--artifact]`
+- `lucid verify <config> --data <dir> --out <verify.json> [--trial base|N] [--artifact]` (`--trial` is 0-indexed, matching `trials.jsonl`)
 - `lucid audit-judge <verify.json> [--config <config>]` - Breakdown of which markers fired where plus unflagged openings.
 
 ## Editing, baking, and reporting
 
-- `lucid make-edit <config> --dirs <dirs.npz> --trials <trials.jsonl> --trial <N> --adapters <dir> --out <edit.npz>`
+- `lucid make-edit <config> --dirs <dirs.npz> --trials <trials.jsonl> --trial <N> --adapters <dir> --out <edit.npz>` (`--trial` is 0-indexed, matching the `trial` field in `trials.jsonl` and `lucid pareto`)
 - `lucid bake [--config <config>] --model-dir <dir> --edit <edit.npz> [--shards-only] [--only-shards s1,s2]`
 - `lucid patch-gguf <shard.gguf> <edit.npz> [-o <out.gguf>] [--config <config>] [--libggml <dir>]`
 - `lucid merge-lora <gguf_dir> <edit.npz> <out.gguf> [--config <config>] [--arch <arch>]`

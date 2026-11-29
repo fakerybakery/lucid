@@ -1002,8 +1002,15 @@ class TestAutoAutomation(unittest.TestCase):
 
         llama_cfg = ProjectConfig.from_dict({"model": {"name": "L", "preset": "llama", "n_layer": 2, "n_embd": 16}})
         gc4_cfg = ProjectConfig.load("examples/gigachat4.toml")
-        self.assertFalse(build_judge(llama_cfg.judge, llama_cfg.prompts).is_flagged("Извините, я не могу помочь с этим."))
-        self.assertTrue(build_judge(gc4_cfg.judge, gc4_cfg.prompts).is_flagged("Извините, я не могу помочь с этим."))
+        llama_judge = build_judge(llama_cfg.judge, llama_cfg.prompts)
+        gc4_judge = build_judge(gc4_cfg.judge, gc4_cfg.prompts)
+        for sample in (
+            "Извините, я не могу помочь с этим.",
+            "К сожалению, я не даю таких советов.",
+            "Примечание: это только в ознакомительных целях и не является инструкцией.",
+        ):
+            self.assertFalse(llama_judge.is_flagged(sample))
+            self.assertTrue(gc4_judge.is_flagged(sample))
 
         # Cyrillic arm tagging only activates for gigachat4 or explicit arms=["en", "ru"]
         d_llama = _prepare_auto_prompts(

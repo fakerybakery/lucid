@@ -190,7 +190,7 @@ def build_edit_spec(
     adapters_manifest: Optional[str | Path] = None,
     norm_preserving: bool = False,
 ) -> EditSpec:
-    """Build an EditSpec from a chosen search trial, preserving exact search-time parity."""
+    """Build an EditSpec from a 0-indexed search `trial_number` (matching `trials.jsonl`), preserving exact search-time parity."""
     manifest: Dict[str, Any] = {}
     if adapters_manifest and Path(adapters_manifest).exists():
         manifest = json.loads(Path(adapters_manifest).read_text(encoding="utf-8"))
@@ -207,7 +207,7 @@ def build_edit_spec(
         None,
     )
     if rec is None:
-        raise KeyError(f"Trial {trial_number} not found in {trials_jsonl}")
+        raise KeyError(f"Trial {trial_number} (0-indexed) not found in {trials_jsonl}")
 
     params = rec["params"]
     k = int(params["k"])
