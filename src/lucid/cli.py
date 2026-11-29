@@ -70,6 +70,8 @@ def _cmd_run(args: argparse.Namespace) -> int:
         interactive=args.interactive,
         load_in_4bit=args.load_in_4bit,
         batch_size=args.batch_size,
+        tensor_parallel_size=args.tp,
+        gpu_memory_utilization=args.gpu_memory_utilization,
         winsorization_quantile=args.winsorize,
         llama_capture_binary=args.capture_binary,
         llama_server_binary=args.server_binary,
@@ -109,6 +111,7 @@ def _cmd_hf_job_run(args: argparse.Namespace) -> int:
         timeout=args.timeout,
         budget=args.budget,
         task=args.task,
+        backend=args.backend,
         include_cn=args.include_cn,
         load_in_4bit=args.load_in_4bit,
         batch_size=args.batch_size,
@@ -593,7 +596,12 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("model", help="Path to GGUF, safetensors directory, or Hugging Face model ID")
     sp.add_argument("-o", "--out", help="Output path for the realigned checkpoint or GGUF")
     sp.add_argument("--gguf", help="Optional GGUF path to use llama.cpp for capture/search while baking into MODEL")
-    sp.add_argument("--backend", default="auto", choices=["auto", "llama_cpp", "hf_torch"], help="Default: llama_cpp for GGUF, hf_torch for non-GGUF")
+    sp.add_argument(
+        "--backend",
+        default="auto",
+        choices=["auto", "llama_cpp", "cpp", "llamacpp", "vllm", "hf_torch", "torch"],
+        help="Sampling backend: auto (GGUF->llama_cpp, CUDA+vLLM->vllm w/ fallback to hf_torch), llama_cpp/cpp, vllm, or hf_torch/torch",
+    )
     sp.add_argument("--budget", default="balanced", choices=sorted(BUDGET_PRESETS), help="Search depth preset (default: balanced)")
     sp.add_argument("--task", default="refusal", choices=TASKS.names(), help="Behavior task preset (default: refusal)")
     sp.add_argument("--dataset", help="Hugging Face dataset ID for prompts (default: mrfakename/harm)")
@@ -606,6 +614,8 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--interactive", action="store_true", help="Interactively inspect & chat with Pareto trials before baking")
     sp.add_argument("--load-in-4bit", action="store_true", help="Load HF/PyTorch model in 4-bit (bitsandbytes) to save VRAM")
     sp.add_argument("--batch-size", type=int, default=0, help="HF/PyTorch batch size (0 = auto-probe VRAM)")
+    sp.add_argument("--tp", type=int, default=0, help="vLLM tensor parallel size (0 = all visible CUDA GPUs)")
+    sp.add_argument("--gpu-memory-utilization", type=float, default=0.90, help="vLLM GPU memory utilization fraction (default: 0.90)")
     sp.add_argument("--winsorize", type=float, help="Symmetric quantile winsorization for activations (default: 0.001)")
     sp.add_argument("--server-url", default="http://127.0.0.1:8080")
     sp.add_argument("--capture-binary", default="llama-ablate-capture")
@@ -638,6 +648,7 @@ def build_parser() -> argparse.ArgumentParser:
     sp_hfr.add_argument("--timeout", default=DEFAULT_HF_JOB_TIMEOUT, help=f"Job timeout (default: {DEFAULT_HF_JOB_TIMEOUT})")
     sp_hfr.add_argument("--budget", default="balanced", choices=sorted(BUDGET_PRESETS))
     sp_hfr.add_argument("--task", default="refusal", choices=TASKS.names())
+    sp_hfr.add_argument("--backend", default="auto", choices=["auto", "vllm", "hf_torch"], help="Sampling backend inside HF Job (default: auto, prefers vllm)")
     sp_hfr.add_argument("--include-cn", action="store_true", help="Include the China-sensitive topic arm and reframe judge")
     sp_hfr.add_argument("--load-in-4bit", action="store_true", help="Load source model in 4-bit NF4 during capture/search")
     sp_hfr.add_argument("--batch-size", type=int, default=0, help="HF/PyTorch batch size (0 = auto-probe VRAM)")

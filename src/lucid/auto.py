@@ -39,6 +39,7 @@ from lucid.search.hf_client import HFTorchInferenceClient
 from lucid.search.interactive import interactive_select_trial
 from lucid.search.optimizer import run_search, select_pareto_knee
 from lucid.search.verify import verify_run
+from lucid.search.vllm_client import VLLMInferenceClient, is_vllm_available
 
 
 BUDGET_PRESETS: Dict[str, Dict[str, Any]] = {
@@ -78,17 +79,34 @@ BUDGET_PRESETS: Dict[str, Dict[str, Any]] = {
 }
 
 
+_BACKEND_ALIASES: Dict[str, str] = {
+    "auto": "auto",
+    "llama_cpp": "llama_cpp",
+    "llama.cpp": "llama_cpp",
+    "llamacpp": "llama_cpp",
+    "cpp": "llama_cpp",
+    "vllm": "vllm",
+    "hf_torch": "hf_torch",
+    "torch": "hf_torch",
+    "hf": "hf_torch",
+}
+
+
 def detect_backend(
     model_path: str | Path,
     *,
     gguf_path: Optional[str | Path] = None,
     requested: str = "auto",
+    load_in_4bit: bool = False,
 ) -> str:
-    """Resolve execution backend (`llama_cpp` default for GGUF, `hf_torch` for non-GGUF models)."""
-    if requested in ("llama_cpp", "hf_torch"):
-        return requested
-    if requested != "auto":
-        raise ValueError(f"Unknown backend '{requested}'. Choose 'auto', 'llama_cpp', or 'hf_torch'.")
+    """Resolve execution backend (`llama_cpp` for GGUF; `vllm` by default for non-GGUF on CUDA when installed, else `hf_torch`)."""
+    norm = _BACKEND_ALIASES.get(requested.strip().lower())
+    if norm is None:
+        raise ValueError(
+            f"Unknown backend '{requested}'. Choose 'auto', 'llama_cpp' (or 'cpp'), 'vllm', or 'hf_torch' (or 'torch')."
+        )
+    if norm in ("llama_cpp", "vllm", "hf_torch"):
+        return norm
     if gguf_path is not None:
         return "llama_cpp"
     p = Path(model_path)
@@ -96,6 +114,8 @@ def detect_backend(
         return "llama_cpp"
     if p.is_dir() and any(p.glob("*.gguf")):
         return "llama_cpp"
+    if not load_in_4bit and is_vllm_available():
+        return "vllm"
     return "hf_torch"
 
 
@@ -358,6 +378,8 @@ def realign(
     interactive: bool = False,
     load_in_4bit: bool = False,
     batch_size: int = 0,
+    tensor_parallel_size: int = 0,
+    gpu_memory_utilization: float = 0.90,
     winsorization_quantile: Optional[float] = None,
     llama_capture_binary: str = "llama-ablate-capture",
     llama_server_binary: str = "llama-server",
@@ -381,7 +403,8 @@ def realign(
     if source_repo_id is not None and gguf is None:
         model_path = resolve_hf_model_snapshot(source_repo_id, token=hub_token, revision=hub_revision)
 
-    resolved_backend = detect_backend(model_path, gguf_path=gguf, requested=backend)
+    requested_backend = _BACKEND_ALIASES.get(backend.strip().lower(), backend)
+    resolved_backend = detect_backend(model_path, gguf_path=gguf, requested=backend, load_in_4bit=load_in_4bit)
     wdir = Path(work_dir or (Path(output).with_suffix(".work") if output else "./lucid_work"))
     wdir.mkdir(parents=True, exist_ok=True)
 
@@ -484,6 +507,24 @@ def realign(
 
     with ExitStack() as stack:
         active_client = client
+        preflight_done = False
+        probe_rows = read_jsonl(data_dir / "eval_good.jsonl")[:4] if not skip_preflight else []
+
+        def _write_hook_index(idx: List[Dict[str, Any]]) -> None:
+            adapters_dir.mkdir(parents=True, exist_ok=True)
+            (adapters_dir / "index.json").write_text(json.dumps(idx, indent=1) + "\n", encoding="utf-8")
+            (adapters_dir / "manifest.json").write_text(json.dumps({
+                "arch": cfg.model.arch,
+                "basis_spec": resolved_spec,
+                "n_layer": cfg.model.n_layer,
+                "n_embd": cfg.model.n_embd,
+                "layer_lo": cfg.model.layer_lo,
+                "layer_hi": cfg.model.resolved_layer_hi(),
+                "comps": cfg.model.component_names(),
+                "rank": max(int(a["cand"]) for a in idx) + 1 if idx else 1,
+                "n_adapters": len(idx),
+            }, indent=2) + "\n", encoding="utf-8")
+
         if resolved_backend == "llama_cpp":
             gguf_target = gguf or model_path
             build_rank1_adapters(gguf_target, dirs, resolved_spec, adapters_dir, cfg.model)
@@ -511,6 +552,51 @@ def realign(
                         has_adapters_loaded=True,
                     )
         else:
+            if active_client is None and resolved_backend == "vllm":
+                vllm_client: Optional[VLLMInferenceClient] = None
+                try:
+                    vllm_client = VLLMInferenceClient(
+                        model_path,
+                        tensor_parallel_size=tensor_parallel_size,
+                        gpu_memory_utilization=gpu_memory_utilization,
+                        load_in_4bit=load_in_4bit,
+                        special_tokens=cfg.prompts.request_special_tokens,
+                    )
+                    index = vllm_client.attach_basis(dirs, resolved_spec, cfg.model)
+                    if not index:
+                        raise RuntimeError("vLLM worker hooks matched 0 target writer modules")
+                    if not skip_preflight and probe_rows:
+                        pf_results = preflight_check_lora_routing(
+                            vllm_client,
+                            index,
+                            [r["chat"] for r in probe_rows],
+                            workers=min(4, cfg.search.workers),
+                        )
+                        inactive = [r.component for r in pf_results if not r.active]
+                        if inactive:
+                            raise RuntimeError(
+                                f"vLLM preflight failed: component(s) {inactive} had zero effect on logits"
+                            )
+                        preflight_done = True
+                    stack.callback(vllm_client.close)
+                    active_client = vllm_client
+                    _write_hook_index(index)
+                except Exception as exc:
+                    if vllm_client is not None:
+                        try:
+                            vllm_client.close()
+                        except Exception:
+                            pass
+                    if requested_backend == "vllm":
+                        raise
+                    print(
+                        f"[lucid] vLLM backend could not run this model ({exc}); falling back to hf_torch. "
+                        "(Pass --backend hf_torch or --backend llama_cpp with a GGUF to skip vLLM.)"
+                    )
+                    resolved_backend = "hf_torch"
+                    active_client = None
+                    preflight_done = False
+
             if active_client is None:
                 active_client = HFTorchInferenceClient(
                     model_path,
@@ -518,25 +604,12 @@ def realign(
                     batch_size=batch_size,
                     special_tokens=cfg.prompts.request_special_tokens,
                 )
-            if hasattr(active_client, "attach_basis"):
+            if hasattr(active_client, "attach_basis") and not (resolved_backend == "vllm" and active_client is not client):
                 index = active_client.attach_basis(dirs, resolved_spec, cfg.model)
-                adapters_dir.mkdir(parents=True, exist_ok=True)
-                (adapters_dir / "index.json").write_text(json.dumps(index, indent=1) + "\n", encoding="utf-8")
-                (adapters_dir / "manifest.json").write_text(json.dumps({
-                    "arch": cfg.model.arch,
-                    "basis_spec": resolved_spec,
-                    "n_layer": cfg.model.n_layer,
-                    "n_embd": cfg.model.n_embd,
-                    "layer_lo": cfg.model.layer_lo,
-                    "layer_hi": cfg.model.resolved_layer_hi(),
-                    "comps": cfg.model.component_names(),
-                    "rank": max(int(a["cand"]) for a in index) + 1 if index else 1,
-                    "n_adapters": len(index),
-                }, indent=2) + "\n", encoding="utf-8")
+                _write_hook_index(index)
 
-        if not skip_preflight and (adapters_dir / "index.json").exists():
+        if not skip_preflight and not preflight_done and (adapters_dir / "index.json").exists():
             ad_index = json.loads((adapters_dir / "index.json").read_text(encoding="utf-8"))
-            probe_rows = read_jsonl(data_dir / "eval_good.jsonl")[:4]
             if ad_index and probe_rows:
                 pf_results = preflight_check_lora_routing(
                     active_client,

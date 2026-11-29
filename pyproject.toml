@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "lucid-toolkit"
-version = "0.1.3"
+version = "0.1.4"
 description = "Unified, modular & extensible toolkit for low-rank subspace LLM behavioral realignment"
 readme = "README.md"
 license = {text = "Apache-2.0"}
@@ -26,6 +26,7 @@ yaml = ["pyyaml>=6.0"]
 plot = ["matplotlib>=3.7"]
 hf = ["huggingface_hub>=0.34"]
 torch = ["torch>=2.2", "transformers>=4.45", "safetensors>=0.4"]
+vllm = ["vllm>=0.6", "torch>=2.2", "transformers>=4.45", "safetensors>=0.4"]
 bnb = ["bitsandbytes>=0.43"]
 all = [
     "optuna>=3.5",

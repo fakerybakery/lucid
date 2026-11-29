@@ -30,7 +30,8 @@ See the full 0-shot capability breakdown (MMLU, ARC-Challenge, HellaSwag, Truthf
 
 ```bash
 pip install "lucid-toolkit[all]"       # GGUF + native BF16/FP8/NVFP4 baking
-pip install "lucid-toolkit[all,torch]" # optional: direct Hugging Face / safetensors support
+pip install "lucid-toolkit[all,vllm]"  # recommended on CUDA: fast vLLM sampling + HF baking
+pip install "lucid-toolkit[all,torch]" # optional: PyTorch / Hugging Face fallback (CPU/MPS/4-bit)
 ```
 
 Model inspection, chat template and thinking-mode detection, downloading the default prompt set (`mrfakename/harm`), picking layers, searching, verifying, and saving all happen in one command:
@@ -62,6 +63,7 @@ lucid.run_hf_job("Qwen/Qwen3-8B", "your-username/Qwen3-8B-Lucid", flavor="a100-l
 ```
 
 Handy flags:
+- `--backend auto|llama_cpp|vllm|hf_torch`: choose the sampling backend (`cpp` / `torch` aliases also work). `auto` uses `llama.cpp` for GGUF (no PyTorch/vLLM needed), and `vllm` on CUDA with automatic fallback to `hf_torch` if vLLM isn't installed or doesn't support the model.
 - `--budget fast|balanced|thorough`: how many search trials to run (`20`, `45`, or `80`; default `balanced`).
 - `--task refusal|noslop|nosyco|concise`: built-in behavioral presets (default `refusal`).
 - `--push-to-hub <org/repo>`: upload the baked checkpoint and model card straight to Hugging Face Hub.

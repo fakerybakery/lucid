@@ -14,6 +14,9 @@ pip install lucid-toolkit
 # Recommended: adds Optuna search, gguf-py, ml_dtypes, matplotlib, huggingface_hub, PyYAML
 pip install "lucid-toolkit[all]"
 
+# Recommended on Linux + CUDA: fast continuous-batched vLLM sampling + HF capture/baking
+pip install "lucid-toolkit[all,vllm]"
+
 # Optional: run capture and search directly on non-GGUF PyTorch / Hugging Face checkpoints
 pip install "lucid-toolkit[all,torch]"
 
@@ -28,7 +31,7 @@ Lucid selects the right backend automatically based on the model path you pass:
 | Input | Default backend | Output |
 |---|---|---|
 | `.gguf` file or GGUF directory | `llama_cpp` | Patched GGUF(s) + standalone `realignment-lora.gguf` |
-| Safetensors directory or HF repo ID | `hf_torch` | Baked native-precision safetensors copy + `realignment-edit.npz` |
+| Safetensors directory or HF repo ID | `vllm` (on CUDA when installed, automatic fallback to `hf_torch`) | Baked native-precision safetensors copy + `realignment-edit.npz` |
 | Safetensors directory + `--gguf <path>` | `llama_cpp` | Uses the GGUF for fast capture/search, bakes into the full safetensors checkpoint |
 
 <Callout title="Tip">

@@ -71,6 +71,7 @@ class HFJobSpec:
     timeout: str = DEFAULT_HF_JOB_TIMEOUT
     budget: str = "balanced"
     task: str = "refusal"
+    backend: str = "auto"
     include_cn: bool = False
     load_in_4bit: bool = False
     batch_size: int = 0
@@ -88,6 +89,7 @@ class HFJobSpec:
     def __post_init__(self) -> None:
         self.source_model = _validate_hub_repo_id(self.source_model, "source_model")
         self.dest_repo = _validate_hub_repo_id(self.dest_repo, "dest_repo")
+        _resolved_job_backend(self)
 
 
 @dataclass
@@ -102,6 +104,14 @@ class HFJobHandle:
     raw: Any = None
 
 
+def _resolved_job_backend(spec: HFJobSpec) -> str:
+    if spec.backend not in ("auto", "vllm", "hf_torch"):
+        raise ValueError(f"Unknown HF Job backend '{spec.backend}'. Choose 'auto', 'vllm', or 'hf_torch'.")
+    if spec.backend == "auto" and spec.load_in_4bit:
+        return "hf_torch"
+    return spec.backend
+
+
 def _lucid_run_cli_args(spec: HFJobSpec) -> List[str]:
     args: List[str] = [
         "lucid",
@@ -112,7 +122,7 @@ def _lucid_run_cli_args(spec: HFJobSpec) -> List[str]:
         "--work-dir",
         "/tmp/lucid_work",
         "--backend",
-        "hf_torch",
+        _resolved_job_backend(spec),
         "--budget",
         spec.budget,
         "--task",
@@ -165,7 +175,7 @@ def _pack_local_lucid_b64(root: Path) -> str:
     return base64.b64encode(buf.getvalue()).decode("ascii")
 
 
-def _pip_install_packages(spec: HFJobSpec, *, include_lucid: bool = True) -> List[str]:
+def _pip_install_packages(spec: HFJobSpec, *, include_lucid: bool = True, include_vllm: bool = True) -> List[str]:
     pkgs: List[str] = []
     if include_lucid:
         pkgs.append(spec.lucid_source)
@@ -182,6 +192,8 @@ def _pip_install_packages(spec: HFJobSpec, *, include_lucid: bool = True) -> Lis
         "pillow",
         "matplotlib>=3.7",
     ])
+    if include_vllm and _resolved_job_backend(spec) in ("auto", "vllm"):
+        pkgs.append("vllm>=0.6")
     if spec.load_in_4bit:
         pkgs.append("bitsandbytes>=0.43")
     return pkgs
@@ -190,9 +202,17 @@ def _pip_install_packages(spec: HFJobSpec, *, include_lucid: bool = True) -> Lis
 def build_hf_job_command(spec: HFJobSpec) -> List[str]:
     """Build the container command `['bash', '-lc', ...]` executed inside the HF Jobs worker."""
     is_local = _is_local_lucid_dir(spec.lucid_source)
+    job_backend = _resolved_job_backend(spec)
+    # When backend == "auto", install vLLM best-effort so wheel/CUDA mismatches fall back cleanly to hf_torch
+    vllm_optional = job_backend == "auto"
     install_cmd = "pip install --no-cache-dir -q " + " ".join(
-        shlex.quote(p) for p in _pip_install_packages(spec, include_lucid=not is_local)
+        shlex.quote(p) for p in _pip_install_packages(spec, include_lucid=not is_local, include_vllm=not vllm_optional)
     )
+    if vllm_optional:
+        install_cmd += (
+            "\npip install --no-cache-dir -q 'vllm>=0.6' "
+            "|| echo '[lucid] vLLM install failed; continuing with hf_torch'"
+        )
 
     cli_args = _lucid_run_cli_args(spec)
     if is_local:
@@ -254,7 +274,7 @@ def render_hf_uv_script(spec: HFJobSpec) -> str:
         f"    model={spec.source_model!r},",
         '    output="/tmp/lucid_out",',
         '    work_dir="/tmp/lucid_work",',
-        '    backend="hf_torch",',
+        f"    backend={_resolved_job_backend(spec)!r},",
         f"    budget={spec.budget!r},",
         f"    task={spec.task!r},",
         f"    include_cn={spec.include_cn!r},",
@@ -459,6 +479,7 @@ def run_hf_job(
     timeout: str = DEFAULT_HF_JOB_TIMEOUT,
     budget: str = "balanced",
     task: str = "refusal",
+    backend: str = "auto",
     include_cn: bool = False,
     load_in_4bit: bool = False,
     batch_size: int = 0,
@@ -482,6 +503,7 @@ def run_hf_job(
         timeout=timeout,
         budget=budget,
         task=task,
+        backend=backend,
         include_cn=include_cn,
         load_in_4bit=load_in_4bit,
         batch_size=batch_size,

@@ -136,6 +136,8 @@ class HFTorchCaptureBackend(CaptureBackend):
             for h in handles:
                 h.remove()
             del model
+            import gc
+            gc.collect()
             if torch.cuda.is_available():
                 torch.cuda.empty_cache()
 

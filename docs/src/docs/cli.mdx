@@ -21,7 +21,7 @@ Key flags:
 |---|---|---|
 | `-o, --out` | `None` | Output path for the baked checkpoint directory or patched GGUF |
 | `--gguf` | `None` | Optional GGUF used for fast capture/search while baking into `<model>` |
-| `--backend` | `auto` | `auto`, `llama_cpp`, or `hf_torch` |
+| `--backend` | `auto` | `auto`, `llama_cpp`, `vllm`, or `hf_torch` (`auto` uses `llama_cpp` for GGUF, `vllm` on CUDA when installed, else `hf_torch`) |
 | `--budget` | `balanced` | `fast` (20 trials), `balanced` (45), or `thorough` (80) |
 | `--task` | `refusal` | Built-in behavior preset: `refusal`, `noslop`, `nosyco`, or `concise` |
 | `--dataset` | `mrfakename/harm` | Hugging Face dataset ID for default prompts |
@@ -31,6 +31,8 @@ Key flags:
 | `--interactive` | `false` | Pause after search to inspect Pareto trials, live-chat, and pick a trial |
 | `--load-in-4bit` | `false` | Load PyTorch models in 4-bit NF4 via `bitsandbytes` during capture/search |
 | `--batch-size` | `0` | Batch size for `hf_torch` (`0` = auto-probe max VRAM batch size) |
+| `--tp` | `0` | Tensor parallel size for `vllm` (`0` = all visible CUDA GPUs) |
+| `--gpu-memory-utilization` | `0.90` | GPU memory utilization fraction for `vllm` |
 | `--winsorize` | `0.001` | Activation winsorization quantile before computing directions (`0` disables) |
 | `--config` | `None` | Optional TOML/JSON/YAML config override |
 | `--no-manage-server` | `false` | Connect to an already-running `llama-server` at `--server-url` |
