@@ -137,6 +137,8 @@ def infer_prompt_config(template_str: str, base: Optional[PromptConfig] = None) 
     elif "<|channel|>final<|message|>" in template_str or ("<|channel|>" in template_str and "<|message|>" in template_str):
         cfg.end_think_token = "<|channel|>final<|message|>"
         cfg.request_special_tokens = True
+    elif "<ifm|think>" in template_str or "</ifm|think>" in template_str:
+        cfg.end_think_token = "</ifm|think>"
     elif "[/THINK]" in template_str:
         cfg.end_think_token = "[/THINK]"
     elif "</think>" in template_str:
@@ -644,6 +646,12 @@ def realign(
                     index = vllm_client.attach_basis(dirs, resolved_spec, cfg.model)
                     if not index:
                         raise RuntimeError("vLLM worker hooks matched 0 target writer modules")
+                    comp_counts: Dict[str, int] = {}
+                    for entry in index:
+                        if int(entry["cand"]) == 0:
+                            c = str(entry["comp"])
+                            comp_counts[c] = comp_counts.get(c, 0) + 1
+                    print(f"[lucid] vLLM hooked {len(index)} slots (per-component layers: {comp_counts})", flush=True)
                     if not skip_preflight and probe_rows:
                         pf_results = preflight_check_lora_routing(
                             vllm_client,

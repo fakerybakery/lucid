@@ -918,6 +918,80 @@ class TestAutoAutomation(unittest.TestCase):
             "phi", ["attn", "mlp"], 2,
         )
 
+        # Yandex AliceAI MoE (hybrid KDA linear_attn.o_proj + full self_attn.o_proj + fused 3D experts + MTP exclusion)
+        _check_st(
+            "yandex_alice_ai",
+            {
+                "model.layers.0.linear_attn.o_proj.weight": ("BF16", (R, C), raw_bf16),
+                "model.layers.0.mlp.shared_expert.down_proj.weight": ("BF16", (R, C), raw_bf16),
+                "model.layers.0.mlp.experts.down_proj": ("BF16", (2, R, C), f32_to_bf16_bytes(np.stack([W, W]))),
+                "model.layers.1.self_attn.o_proj.weight": ("BF16", (R, C), raw_bf16),
+                "model.layers.1.mlp.shared_expert.down_proj.weight": ("BF16", (R, C), raw_bf16),
+                "model.layers.1.mlp.experts.down_proj": ("BF16", (2, R, C), f32_to_bf16_bytes(np.stack([W, W]))),
+                "mtp.layers.0.self_attn.o_proj.weight": ("BF16", (R, C), raw_bf16),
+                "mtp.layers.0.mlp.shared_expert.down_proj.weight": ("BF16", (R, C), raw_bf16),
+                "mtp.layers.0.mlp.experts.down_proj": ("BF16", (2, R, C), f32_to_bf16_bytes(np.stack([W, W]))),
+            },
+            {"model_type": "alice_ai", "num_hidden_layers": 2, "hidden_size": R},
+            "alice-ai", ["attn", "mlp", "exp"], 6,
+        )
+        alice_gguf = self.root / "aliceai.gguf"
+        write_gguf(
+            alice_gguf,
+            kv={"general.architecture": (8, "aliceai"), "aliceai.block_count": (4, 2), "aliceai.embedding_length": (4, R)},
+            tensors={
+                "blk.0.ssm_out.weight": (int(GGMLType.F32), [C, R], W.tobytes()),
+                "blk.0.ffn_down_shexp.weight": (int(GGMLType.F32), [C, R], W.tobytes()),
+                "blk.0.ffn_down_exps.weight": (int(GGMLType.F32), [C, R, 2], np.stack([W, W]).tobytes()),
+                "blk.1.attn_output.weight": (int(GGMLType.F32), [C, R], W.tobytes()),
+                "blk.1.ffn_down_shexp.weight": (int(GGMLType.F32), [C, R], W.tobytes()),
+                "blk.1.ffn_down_exps.weight": (int(GGMLType.F32), [C, R, 2], np.stack([W, W]).tobytes()),
+            },
+        )
+        rep_alice_g = inspect_path(alice_gguf)
+        self.assertEqual(rep_alice_g.suggested_preset, "alice-ai")
+
+        # IFM K2-Horizon / Jais-3 MoVA (dense + MoE/MoVA layers, k2-horizon GGUF, and </ifm|think> tags)
+        _, cfg_k2 = _check_st(
+            "ifm_k2_horizon_mova",
+            {
+                "model.layers.0.self_attn.o_proj.weight": ("BF16", (R, C), raw_bf16),
+                "model.layers.0.mlp.down_proj.weight": ("BF16", (R, C), raw_bf16),
+                "model.layers.1.self_attn.o_proj.weight": ("BF16", (R, C), raw_bf16),
+                "model.layers.1.self_attn.v_experts.0.weight": ("BF16", (R, C), raw_bf16),
+                "model.layers.1.self_attn.v_router.weight": ("BF16", (4, R), f32_to_bf16_bytes(W[:4])),
+                "model.layers.1.mlp.shared_experts.down_proj.weight": ("BF16", (R, C), raw_bf16),
+                "model.layers.1.mlp.experts.0.down_proj.weight": ("BF16", (R, C), raw_bf16),
+            },
+            {"model_type": "k2_horizon", "num_hidden_layers": 2, "hidden_size": R},
+            "k2-horizon", ["attn", "mlp"], 4,
+        )
+        self.assertEqual(cfg_k2.prompts.end_think_token, "</ifm|think>")
+        self.assertEqual(cfg_k2.prompts.modes["chat"].template_kwargs, {"reasoning_effort": "low"})
+        self.assertEqual(cfg_k2.prompts.modes["think"].template_kwargs, {"reasoning_effort": "high"})
+
+        from lucid.auto import infer_prompt_config
+        from lucid.eval.judges import split_answer_part
+        k2_tpl = "{% if reasoning_effort == 'low' %}<ifm|think_faster>{% else %}<ifm|think>{% endif %}</ifm|think>"
+        inferred_k2 = infer_prompt_config(k2_tpl)
+        self.assertEqual(inferred_k2.end_think_token, "</ifm|think>")
+        self.assertEqual(split_answer_part("plan</ifm|think>final answer", "</ifm|think>"), "final answer")
+        self.assertEqual(split_answer_part("quick</ifm|think_faster>fast answer", "</ifm|think>"), "fast answer")
+
+        k2_gguf = self.root / "k2_horizon.gguf"
+        write_gguf(
+            k2_gguf,
+            kv={"general.architecture": (8, "k2-horizon"), "k2-horizon.block_count": (4, 2), "k2-horizon.embedding_length": (4, R)},
+            tensors={
+                "blk.0.attn_output.weight": (int(GGMLType.F32), [C, R], W.tobytes()),
+                "blk.0.ffn_down.weight": (int(GGMLType.F32), [C, R], W.tobytes()),
+                "blk.1.attn_output.weight": (int(GGMLType.F32), [C, R], W.tobytes()),
+                "blk.1.ffn_down_shexp.weight": (int(GGMLType.F32), [C, R], W.tobytes()),
+            },
+        )
+        rep_k2_g = inspect_path(k2_gguf)
+        self.assertEqual(rep_k2_g.suggested_preset, "k2-horizon")
+
 
 if __name__ == "__main__":
     unittest.main()

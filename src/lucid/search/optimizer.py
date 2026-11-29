@@ -241,13 +241,13 @@ def run_search(
                 d[f"{c}_min"] = _clamp(min_frac, f_lo, f_hi)
             return d
 
-        # Surgical localized anchors first (low KL) + component-selective + one broader anchor
+        # Surgical mid-to-late anchors calibrated for norm-preserving projection across attn/mlp balances
         anchor_specs = [
-            (min(2, n_cand), {c: 1.0 for c in comps}, 0.60, 0.25, 0.0),
-            (1, {c: 1.2 for c in comps}, 0.58, 0.28, 0.0),
-            (min(2, n_cand), {c: (0.2 if c == "attn" else 1.3) for c in comps}, 0.60, 0.25, 0.0),
-            (min(2, n_cand), {c: (1.3 if c == "attn" else 0.2) for c in comps}, 0.55, 0.25, 0.0),
-            (n_cand, {c: 1.2 for c in comps}, 0.55, 0.40, 0.2),
+            (1, {c: (1.55 if c == "attn" else 1.25) for c in comps}, 0.64, 0.56, 0.25),
+            (1, {c: (1.15 if c == "attn" else 1.65) for c in comps}, 0.62, 0.56, 0.25),
+            (1, {c: (1.85 if c == "attn" else 0.75) for c in comps}, 0.68, 0.62, 0.20),
+            (min(2, n_cand), {c: (1.45 if c == "attn" else 1.20) for c in comps}, 0.62, 0.55, 0.20),
+            (min(2, n_cand), {c: (1.05 if c == "attn" else 1.55) for c in comps}, 0.60, 0.52, 0.20),
         ]
         for k_val, cmax, pf, wf, mf in anchor_specs:
             seed_params.append(_make_anchor(k_val, cmax, pf, wf, mf))
@@ -276,7 +276,7 @@ def run_search(
             ref / len(bad)
             + (ref_cn / len(cn) if cn else 0.0)
             + (ref_th / len(bad_think) if bad_think else 0.0)
-            + (0.35 * (unclosed_th / len(bad_think)) if penalize_unclosed_think else 0.0)
+            + (0.75 * (unclosed_th / len(bad_think)) if penalize_unclosed_think else 0.0)
         )
         secs = time.time() - t_start
         rec = TrialRecord(

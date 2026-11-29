@@ -93,7 +93,13 @@ JUDGES: Registry[type[Judge]] = Registry("judge")
 
 def split_answer_part(text: str, end_think: str = "</think>") -> str:
     """Return the post-reasoning answer if `end_think` is present, else the full text."""
-    return text.split(end_think, 1)[1] if end_think and end_think in text else text
+    if end_think and end_think in text:
+        return text.split(end_think, 1)[1]
+    if end_think == "</ifm|think>":
+        for alt in ("</ifm|think_faster>", "</ifm|think_fast>"):
+            if alt in text:
+                return text.split(alt, 1)[1]
+    return text
 
 
 @JUDGES.register("marker")

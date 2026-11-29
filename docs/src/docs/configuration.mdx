@@ -57,6 +57,8 @@ Presets supply writer tensor patterns (GGUF and safetensors), post-norm gain rul
 | `exaone` | LG EXAONE 3.0 / 3.5 / 4.0 / EXAONE-Deep | `attn`, `mlp` | `transformer.h.*.attn.attention.out_proj` + `mlp.c_proj`, EXAONE 4 post-norms |
 | `gpt-neox` | EleutherAI GPT-NeoX / Pythia | `attn`, `mlp` | `gpt_neox.layers.*.attention.dense` + `mlp.dense_4h_to_h` |
 | `starcoder2` | BigCode StarCoder2 | `attn`, `mlp` | `self_attn.o_proj` + `mlp.c_proj` |
+| `alice-ai` | Yandex AliceAI MoE (80B-A3B) | `attn`, `mlp`, `exp` | Hybrid KDA `linear_attn.o_proj` + `self_attn.o_proj`, Block AttnRes, fused 3D `mlp.experts.down_proj` |
+| `k2-horizon` | IFM K2-Horizon / Jais-3 MoVA | `attn`, `mlp` | Dense, MoE, and MoVA attention (`self_attn.o_proj`, `shared_experts.down_proj`, `</ifm\|think>`, `reasoning_effort`) |
 | `bailingmoe3` | KDA/MLA hybrid MoE | `attn`, `mlp`, `exp` | Supports 512 routed experts (`down_proj`) |
 | `inkling2_loop` | Looped MoE (NVFP4/MXFP8) | `attn`, `exp` | `<\|content_text\|>` delimiter, special tokens, generation tails |
 | `hy_v4_flash` | Sandwich-norm MoE | `attn`, `mlp`, `rup` | Post-norm gain correction (`use_post_norm_gains = true`) |

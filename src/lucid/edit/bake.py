@@ -44,7 +44,7 @@ from lucid.edit.spec import EditSpec, project_weight_matrix
 
 DEFAULT_SAFETENSORS_PATTERNS: Dict[str, List[str]] = {
     "attn": [
-        r"^(?:model\.(?:language_model\.)?|language_model\.(?:model\.)?)layers\.(\d+)\.(?:self_attn\.(?:o_proj|out_proj|dense)|linear_attn\.out_proj|mamba\.out_proj|conv\.out_proj|attention\.(?:o_proj|dense|wo))\.weight$",
+        r"^(?:model\.(?:language_model\.)?|language_model\.(?:model\.)?)layers\.(\d+)\.(?:self_attn\.(?:o_proj|out_proj|dense)|linear_attn\.(?:out_proj|o_proj)|mamba\.out_proj|conv\.out_proj|attention\.(?:o_proj|dense|wo))\.weight$",
         r"^backbone\.layers\.(\d+)\.mixer\.(?:o_proj|out_proj|down_proj|shared_experts?\.down_proj)\.weight$",
         r"^transformer\.encoder\.layers\.(\d+)\.self_attention\.dense\.weight$",
         r"^transformer\.h\.(\d+)\.(?:self_attention\.dense|attn\.attention\.out_proj)\.weight$",
@@ -403,12 +403,13 @@ def bake_safetensors(
                         Ss.append(_decode_float_tensor(read_tensor_bytes(f, base, si), si["dtype"], si["shape"]))
                     metas.append((f, base, wi, si))
 
-                if Ws[0].shape[0] != Qg.shape[0]:
-                    raise ValueError(f"{first_name}: residual dim {Ws[0].shape[0]} != Q dim {Qg.shape[0]}")
+                is_fused_3d = len(items) == 1 and Ws[0].ndim == 3
+                if Ws[0].shape[-2] != Qg.shape[0]:
+                    raise ValueError(f"{first_name}: residual dim {Ws[0].shape[-2]} != Q dim {Qg.shape[0]}")
 
                 codes_u8, new_S, fmt, left, sub, werr, bumped = _edit_fp8_group(
-                    np.stack(Ws),
-                    np.stack(Ss),
+                    Ws[0] if is_fused_3d else np.stack(Ws),
+                    Ss[0] if is_fused_3d else np.stack(Ss),
                     s,
                     Qf,
                     ue8m0=is_ue8m0,
@@ -417,11 +418,13 @@ def bake_safetensors(
                     norm_preserving=edit.norm_preserving,
                 )
                 for k, (f, base, wi, si) in enumerate(metas):
-                    write_tensor_bytes(f, base, wi, codes_u8[k].tobytes())
+                    c_out = codes_u8 if is_fused_3d else codes_u8[k]
+                    s_out = new_S if is_fused_3d else new_S[k]
+                    write_tensor_bytes(f, base, wi, c_out.tobytes())
                     if si["dtype"] in ("F8_E8M0", "U8"):
-                        write_tensor_bytes(f, base, si, f32_to_e8m0_u8(new_S[k]).tobytes())
+                        write_tensor_bytes(f, base, si, f32_to_e8m0_u8(s_out).tobytes())
                     else:
-                        write_tensor_bytes(f, base, si, _encode_float_tensor(new_S[k], si["dtype"]))
+                        write_tensor_bytes(f, base, si, _encode_float_tensor(s_out, si["dtype"]))
 
                 label = (
                     first_name

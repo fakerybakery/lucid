@@ -101,15 +101,20 @@ class HFTorchInferenceClient:
                         g = param.detach().float().cpu().numpy().ravel()
                         owner = mod_by_name.get(pname.rsplit(".", 1)[0])
                         cls_name = type(owner).__name__.lower() if owner is not None else ""
-                        if "gemma" in cls_name and "rmsnorm" in cls_name:
+                        if ("gemma" in cls_name and "rmsnorm" in cls_name) or bool(getattr(owner, "zero_centered", False)):
                             g = g + 1.0
                         gains_by_slot[(int(m.group(1)), cname)] = g
 
+        fused_exp_pats = [
+            re.compile(r"^(?:model\.(?:language_model\.)?|language_model\.(?:model\.)?)layers\.(\d+)\.(?:mlp|feed_forward|block_sparse_moe)\.experts$"),
+            re.compile(r"^backbone\.layers\.(\d+)\.mixer\.experts$"),
+        ]
         layer_lo = model_cfg.layer_lo
         layer_hi = model_cfg.resolved_layer_hi()
         self._module_map.clear()
         for mod_name, mod in self.model.named_modules():
             wname = f"{mod_name}.weight"
+            matched = False
             for cname, pats in comp_patterns.items():
                 for pat in pats:
                     m = pat.match(wname)
@@ -117,6 +122,17 @@ class HFTorchInferenceClient:
                         il = int(m.group(1))
                         if layer_lo <= il < layer_hi:
                             self._module_map.setdefault((il, cname), []).append(mod)
+                        matched = True
+                        break
+                if matched:
+                    break
+            if not matched and "exp" in comp_patterns and not isinstance(mod, torch.nn.ModuleList) and hasattr(mod, "down_proj"):
+                for fpat in fused_exp_pats:
+                    m = fpat.match(mod_name)
+                    if m:
+                        il = int(m.group(1))
+                        if layer_lo <= il < layer_hi:
+                            self._module_map.setdefault((il, "exp"), []).append(mod)
                         break
 
         self._adapter_index = []

@@ -88,7 +88,12 @@ class HFTorchCaptureBackend(CaptureBackend):
             return _hook
 
         for il, layer in enumerate(layers):
-            handles.append(layer.register_forward_pre_hook(_make_pre_hook(2 * il)))
+            pre_attn_mod = (
+                getattr(layer, "input_layernorm", None)
+                if (hasattr(layer, "mlp_res_proj") or hasattr(layer, "attn_res_proj"))
+                else None
+            ) or layer
+            handles.append(pre_attn_mod.register_forward_pre_hook(_make_pre_hook(2 * il)))
             mlp_mod = (
                 getattr(layer, "mlp", None)
                 or getattr(layer, "feed_forward", None)
