@@ -41,7 +41,7 @@ def _std_attn(extra_gguf: List[str] | None = None, extra_st: List[str] | None = 
         "label": label,
         "gguf_suffixes": [".attn_output.weight", *(extra_gguf or [])],
         "safetensors_patterns": [
-            r"^(?:model\.(?:language_model\.)?|language_model\.(?:model\.)?)layers\.(\d+)\.(?:self_attn\.o_proj|linear_attn\.out_proj|attention\.o_proj|attention\.dense)\.weight$",
+            r"^(?:model\.(?:language_model\.)?|language_model\.(?:model\.)?)layers\.(\d+)\.(?:self_attn\.o_proj|linear_attn\.(?:out_proj|o_proj)|attention\.o_proj|attention\.dense)\.weight$",
             *(extra_st or []),
         ],
         "post_norm_gguf_suffix": post_norm_gguf,
@@ -641,6 +641,32 @@ PRESETS.register("starcoder2", ArchPreset(
     ],
 ))
 
+PRESETS.register("alice-ai", ArchPreset(
+    name="alice-ai",
+    arch="alice_ai",
+    description="Yandex AliceAI hybrid KDA linear-attention + full-attention MoE with Block AttnRes (80B-A3B)",
+    components=[
+        _std_attn(extra_gguf=[".ssm_out.weight"], label="KDA linear_attn / self_attn o_proj"),
+        _std_mlp(label="shared_expert / dense down_proj"),
+        _std_exp(label="routed experts down_proj"),
+    ],
+))
+
+PRESETS.register("k2-horizon", ArchPreset(
+    name="k2-horizon",
+    arch="k2_horizon",
+    description="IFM K2-Horizon / Jais-3 MoVA (dense, MoE, and Mixture-of-Value-Experts attention; BF16/FP8)",
+    components=[
+        _std_attn(label="attn / MoVA self_attn o_proj"),
+        _std_mlp(label="shared_experts / dense mlp down_proj"),
+    ],
+    end_think_token="</ifm|think>",
+    default_modes={
+        "chat": {"template_kwargs": {"reasoning_effort": "low"}},
+        "think": {"template_kwargs": {"reasoning_effort": "high"}},
+    },
+))
+
 ARCH_TO_PRESET: Dict[str, str] = {
     # Llama & standard HF dense/VLM families
     "llama": "llama",
@@ -835,6 +861,27 @@ ARCH_TO_PRESET: Dict[str, str] = {
     "gptneox": "gpt-neox",
     "pythia": "gpt-neox",
     "starcoder2": "starcoder2",
+    # Yandex AliceAI MoE
+    "alice_ai": "alice-ai",
+    "aliceai": "alice-ai",
+    "alice-ai": "alice-ai",
+    "aliceai_moe": "alice-ai",
+    "alice_moe": "alice-ai",
+    "aliceaiforcausallm": "alice-ai",
+    # IFM K2-Horizon / Jais-3 MoVA
+    "k2_horizon": "k2-horizon",
+    "k2-horizon": "k2-horizon",
+    "k2horizon": "k2-horizon",
+    "k2horizonforcausallm": "k2-horizon",
+    "k2_horizon_mova": "k2-horizon",
+    "k2-horizon-mova": "k2-horizon",
+    "mova": "k2-horizon",
+    "jais3": "k2-horizon",
+    "jais-3": "k2-horizon",
+    "jais_3": "k2-horizon",
+    "jais3_mova": "k2-horizon",
+    "jais-3-mova": "k2-horizon",
+    "ifm": "k2-horizon",
 }
 
 
@@ -1123,7 +1170,10 @@ def inspect_safetensors_dir(model_dir: str | Path) -> InspectionReport:
     has_post_ffw = False
     max_layer = -1
 
+    has_mova_v_experts = False
     for name in weight_map:
+        if name.startswith("mtp."):
+            continue
         if name.endswith("_scale_inv"):
             scale_suffix = "_scale_inv"
         elif name.endswith(".qscale_weight"):
@@ -1135,13 +1185,15 @@ def inspect_safetensors_dir(model_dir: str | Path) -> InspectionReport:
             has_post_attn = True
         if "post_feedforward_layernorm" in name or "post_mlp_layernorm" in name:
             has_post_ffw = True
+        if ".self_attn.v_experts." in name or ".self_attn.v_router." in name:
+            has_mova_v_experts = True
 
         m_layer = re.search(r"(?:^|\.)(?:layers|h)\.(\d+)\.", name)
         if m_layer:
             max_layer = max(max_layer, int(m_layer.group(1)))
 
         if re.search(
-            r"(?:self_attn\.(?:o_proj|out_proj|dense)|linear_attn\.out_proj|mamba\.out_proj|conv\.out_proj|"
+            r"(?:self_attn\.(?:o_proj|out_proj|dense)|linear_attn\.(?:out_proj|o_proj)|mamba\.out_proj|conv\.out_proj|"
             r"mixer\.(?:o_proj|out_proj)|attn\.attention\.out_proj|attention\.(?:o_proj|dense|wo)|"
             r"self_attention\.dense|attn\.wo_b|attn\.wo_ud)\.weight$",
             name,
@@ -1214,6 +1266,10 @@ def inspect_safetensors_dir(model_dir: str | Path) -> InspectionReport:
             suggested = "phi"
         elif any(".mlp.c_proj." in s for s in detected.get("mlp", [])):
             suggested = "starcoder2"
+        elif has_mova_v_experts:
+            suggested = "k2-horizon"
+        elif any(".linear_attn.o_proj." in s for s in detected.get("attn", [])):
+            suggested = "alice-ai"
         elif any("block_sparse_moe" in s for s in detected.get("exp", [])):
             suggested = "mixtral"
         elif "exp" in detected and "mlp" not in detected and "rup" not in detected:

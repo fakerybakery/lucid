@@ -128,6 +128,8 @@ def infer_prompt_config(template_str: str, base: Optional[PromptConfig] = None) 
     elif "<|channel|>final<|message|>" in template_str or ("<|channel|>" in template_str and "<|message|>" in template_str):
         cfg.end_think_token = "<|channel|>final<|message|>"
         cfg.request_special_tokens = True
+    elif "<ifm|think>" in template_str or "</ifm|think>" in template_str:
+        cfg.end_think_token = "</ifm|think>"
     elif "[/THINK]" in template_str:
         cfg.end_think_token = "[/THINK]"
     elif "</think>" in template_str:
