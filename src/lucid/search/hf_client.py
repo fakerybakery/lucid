@@ -89,13 +89,19 @@ class HFTorchInferenceClient:
 
         gains_by_slot: Dict[Tuple[int, str], np.ndarray] = {}
         if model_cfg.use_post_norm_gains:
+            mod_by_name = dict(self.model.named_modules())
             for pname, param in self.model.named_parameters():
                 for cname, npat in norm_patterns.items():
                     if npat is None:
                         continue
                     m = npat.match(pname)
                     if m:
-                        gains_by_slot[(int(m.group(1)), cname)] = param.detach().float().cpu().numpy().ravel()
+                        g = param.detach().float().cpu().numpy().ravel()
+                        owner = mod_by_name.get(pname.rsplit(".", 1)[0])
+                        cls_name = type(owner).__name__.lower() if owner is not None else ""
+                        if "gemma" in cls_name and "rmsnorm" in cls_name:
+                            g = g + 1.0
+                        gains_by_slot[(int(m.group(1)), cname)] = g
 
         layer_lo = model_cfg.layer_lo
         layer_hi = model_cfg.resolved_layer_hi()

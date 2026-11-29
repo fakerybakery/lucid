@@ -621,6 +621,301 @@ class TestAutoAutomation(unittest.TestCase):
         _, targets_mis = find_bake_targets(mis_dir, edit_mis, model_cfg=cfg_mis.model)
         self.assertEqual(len(targets_mis), 2)
 
+    def test_extended_popular_arch_presets_inspection_and_baking(self):
+        from lucid.auto import infer_prompt_config
+        from lucid.edit import EditSpec
+        from lucid.edit.bake import find_bake_targets
+        from lucid.edit.patch_gguf import patch_gguf_shard
+        from lucid.presets import PRESETS, inspect_path, resolve_preset_for_arch
+
+        expected_presets = (
+            "qwen3", "qwen3-moe", "gemma", "deepseek", "llama4", "gpt-oss",
+            "phi", "cohere", "olmo2", "olmoe", "minimax", "internlm",
+            "granite", "nemotron-h", "jamba", "lfm2", "falcon", "exaone",
+            "gpt-neox", "starcoder2",
+        )
+        for name in expected_presets:
+            self.assertTrue(PRESETS.has(name), f"missing preset {name}")
+
+        alias_checks = {
+            "gemma2": "gemma",
+            "gemma3": "gemma",
+            "gemma3n": "gemma",
+            "gemma4": "gemma",
+            "qwen3_vl": "qwen3",
+            "qwen3_moe": "qwen3-moe",
+            "deepseek_v3": "deepseek",
+            "deepseek2": "deepseek",
+            "kimi_k2": "deepseek",
+            "llama4_text": "llama4",
+            "gpt_oss": "gpt-oss",
+            "phi4": "phi",
+            "phimoe": "mixtral",
+            "command-r": "cohere",
+            "cohere2": "cohere",
+            "olmo2": "olmo2",
+            "olmo3": "olmo2",
+            "olmoe": "olmoe",
+            "minimax_m2": "minimax",
+            "internlm2": "internlm",
+            "granitemoehybrid": "granite",
+            "nemotron_h": "nemotron-h",
+            "falcon_h1": "jamba",
+            "bamba": "jamba",
+            "lfm2_moe": "lfm2",
+            "falcon": "falcon",
+            "exaone4": "exaone",
+            "gpt_neox": "gpt-neox",
+            "starcoder2": "starcoder2",
+            "smollm3": "llama",
+            "qwen2_5_vl": "llama",
+        }
+        for arch, expected in alias_checks.items():
+            self.assertEqual(resolve_preset_for_arch(arch), expected, f"alias mismatch for {arch}")
+
+        R, C = 16, 16
+        W = self.rng.normal(0.0, 0.3, size=(R, C)).astype(np.float32)
+        raw_bf16 = f32_to_bf16_bytes(W)
+        ones_bf16 = f32_to_bf16_bytes(np.ones(R, dtype=np.float32))
+        Q = np.eye(R, 1, dtype=np.float32)
+
+        def _check_st(folder: str, tensors: dict, cfg_json: dict, preset: str, expected_comps: list, expected_targets: int, sandwich: bool = False):
+            d = self.root / folder
+            d.mkdir()
+            write_safetensors_file(d / "model.safetensors", tensors)
+            if cfg_json:
+                (d / "config.json").write_text(json.dumps(cfg_json))
+            rep = inspect_path(d)
+            self.assertEqual(rep.suggested_preset, preset, f"{folder}: wrong preset")
+            self.assertEqual(rep.has_sandwich_norms, sandwich, f"{folder}: sandwich mismatch")
+            cfg = rep.to_project_config()
+            self.assertEqual(cfg.model.component_names(), expected_comps, f"{folder}: comps mismatch")
+            n_layer = cfg.model.n_layer
+            edit = EditSpec(Q=Q, scales=np.ones((n_layer, len(expected_comps)), dtype=np.float32), comps=expected_comps)
+            _, targets = find_bake_targets(d, edit, model_cfg=cfg.model)
+            self.assertEqual(len(targets), expected_targets, f"{folder}: target count mismatch")
+            return rep, cfg
+
+        # Gemma 3 VLM with sandwich post-norms
+        _check_st(
+            "gemma3_vlm",
+            {
+                "language_model.model.layers.0.self_attn.o_proj.weight": ("BF16", (R, C), raw_bf16),
+                "language_model.model.layers.0.mlp.down_proj.weight": ("BF16", (R, C), raw_bf16),
+                "language_model.model.layers.0.post_attention_layernorm.weight": ("BF16", (R,), ones_bf16),
+                "language_model.model.layers.0.post_feedforward_layernorm.weight": ("BF16", (R,), ones_bf16),
+            },
+            {"model_type": "gemma3", "text_config": {"num_hidden_layers": 1, "hidden_size": R}},
+            "gemma", ["attn", "mlp"], 2, sandwich=True,
+        )
+
+        # Qwen3-MoE routed-only (no shared expert)
+        _check_st(
+            "qwen3_moe",
+            {
+                "model.layers.0.self_attn.o_proj.weight": ("BF16", (R, C), raw_bf16),
+                "model.layers.0.mlp.experts.0.down_proj.weight": ("BF16", (R, C), raw_bf16),
+                "model.layers.0.mlp.experts.1.down_proj.weight": ("BF16", (R, C), raw_bf16),
+            },
+            {"model_type": "qwen3_moe", "num_hidden_layers": 1, "hidden_size": R},
+            "qwen3-moe", ["attn", "exp"], 3,
+        )
+
+        # Llama 4 Scout/Maverick (feed_forward.shared_expert + dense layer)
+        _check_st(
+            "llama4_scout",
+            {
+                "language_model.model.layers.0.self_attn.o_proj.weight": ("BF16", (R, C), raw_bf16),
+                "language_model.model.layers.0.feed_forward.down_proj.weight": ("BF16", (R, C), raw_bf16),
+                "language_model.model.layers.1.self_attn.o_proj.weight": ("BF16", (R, C), raw_bf16),
+                "language_model.model.layers.1.feed_forward.shared_expert.down_proj.weight": ("BF16", (R, C), raw_bf16),
+            },
+            {"model_type": "llama4", "text_config": {"model_type": "llama4_text", "num_hidden_layers": 2, "hidden_size": R}},
+            "llama4", ["attn", "mlp"], 4,
+        )
+
+        # OpenAI gpt-oss fused 3D experts + Harmony template
+        _, cfg_oss = _check_st(
+            "gpt_oss_20b",
+            {
+                "model.layers.0.self_attn.o_proj.weight": ("BF16", (R, C), raw_bf16),
+                "model.layers.0.mlp.experts.down_proj": ("BF16", (2, R, C), f32_to_bf16_bytes(np.stack([W, W]))),
+            },
+            {"model_type": "gpt_oss", "num_hidden_layers": 1, "hidden_size": R},
+            "gpt-oss", ["attn", "exp"], 2,
+        )
+        self.assertEqual(cfg_oss.prompts.end_think_token, "<|channel|>final<|message|>")
+        self.assertTrue(cfg_oss.prompts.request_special_tokens)
+        p_harm = infer_prompt_config("{% if reasoning_effort %}<|channel|>analysis<|message|>{% endif %}<|channel|>final<|message|>")
+        self.assertEqual(p_harm.end_think_token, "<|channel|>final<|message|>")
+        self.assertTrue(p_harm.request_special_tokens)
+
+        # DeepSeek-V3 / R1 (dense layer 0 + shared_experts layer 1)
+        _check_st(
+            "deepseek_v3",
+            {
+                "model.layers.0.self_attn.o_proj.weight": ("BF16", (R, C), raw_bf16),
+                "model.layers.0.mlp.down_proj.weight": ("BF16", (R, C), raw_bf16),
+                "model.layers.1.self_attn.o_proj.weight": ("BF16", (R, C), raw_bf16),
+                "model.layers.1.mlp.shared_experts.down_proj.weight": ("BF16", (R, C), raw_bf16),
+            },
+            {"model_type": "deepseek_v3", "num_hidden_layers": 2, "hidden_size": R},
+            "deepseek", ["attn", "mlp"], 4,
+        )
+
+        # OLMo 2 post-norm
+        _check_st(
+            "olmo2_7b",
+            {
+                "model.layers.0.self_attn.o_proj.weight": ("BF16", (R, C), raw_bf16),
+                "model.layers.0.mlp.down_proj.weight": ("BF16", (R, C), raw_bf16),
+                "model.layers.0.post_attention_layernorm.weight": ("BF16", (R,), ones_bf16),
+                "model.layers.0.post_feedforward_layernorm.weight": ("BF16", (R,), ones_bf16),
+            },
+            {"model_type": "olmo2", "num_hidden_layers": 1, "hidden_size": R},
+            "olmo2", ["attn", "mlp"], 2, sandwich=True,
+        )
+
+        # MiniMax-M1/M2 (Lightning out_proj + full o_proj + block_sparse_moe)
+        _check_st(
+            "minimax_m2",
+            {
+                "model.layers.0.self_attn.out_proj.weight": ("BF16", (R, C), raw_bf16),
+                "model.layers.0.block_sparse_moe.experts.0.w2.weight": ("BF16", (R, C), raw_bf16),
+                "model.layers.1.self_attn.o_proj.weight": ("BF16", (R, C), raw_bf16),
+                "model.layers.1.block_sparse_moe.experts.0.w2.weight": ("BF16", (R, C), raw_bf16),
+            },
+            {"model_type": "minimax_m2", "num_hidden_layers": 2, "hidden_size": R},
+            "minimax", ["attn", "exp"], 4,
+        )
+
+        # InternLM2 / InternVL
+        _check_st(
+            "internlm2_chat",
+            {
+                "language_model.model.layers.0.attention.wo.weight": ("BF16", (R, C), raw_bf16),
+                "language_model.model.layers.0.feed_forward.w2.weight": ("BF16", (R, C), raw_bf16),
+            },
+            {"model_type": "internlm2", "num_hidden_layers": 1, "hidden_size": R},
+            "internlm", ["attn", "mlp"], 2,
+        )
+
+        # Granite 4.0 Hybrid Mamba-2 + shared_mlp + block_sparse_moe
+        _check_st(
+            "granite4_hybrid",
+            {
+                "model.layers.0.mamba.out_proj.weight": ("BF16", (R, C), raw_bf16),
+                "model.layers.0.shared_mlp.output_linear.weight": ("BF16", (R, C), raw_bf16),
+                "model.layers.0.block_sparse_moe.output_linear.weight": ("BF16", (2, R, C), f32_to_bf16_bytes(np.stack([W, W]))),
+            },
+            {"model_type": "granitemoehybrid", "num_hidden_layers": 1, "hidden_size": R},
+            "granite", ["attn", "mlp", "exp"], 3,
+        )
+
+        # Nemotron-H block-alternating backbone.layers.*.mixer.*
+        _check_st(
+            "nemotron_h",
+            {
+                "backbone.layers.0.mixer.out_proj.weight": ("BF16", (R, C), raw_bf16),
+                "backbone.layers.1.mixer.down_proj.weight": ("BF16", (R, C), raw_bf16),
+                "backbone.layers.2.mixer.o_proj.weight": ("BF16", (R, C), raw_bf16),
+            },
+            {"model_type": "nemotron_h", "num_hidden_layers": 3, "hidden_size": R},
+            "nemotron-h", ["attn"], 3,
+        )
+
+        # Jamba / Falcon-H1 hybrid Mamba + Attention
+        _check_st(
+            "jamba_hybrid",
+            {
+                "model.layers.0.mamba.out_proj.weight": ("BF16", (R, C), raw_bf16),
+                "model.layers.0.feed_forward.down_proj.weight": ("BF16", (R, C), raw_bf16),
+                "model.layers.1.self_attn.o_proj.weight": ("BF16", (R, C), raw_bf16),
+                "model.layers.1.feed_forward.down_proj.weight": ("BF16", (R, C), raw_bf16),
+            },
+            {"model_type": "jamba", "num_hidden_layers": 2, "hidden_size": R},
+            "jamba", ["attn", "mlp"], 4,
+        )
+
+        # LFM2 safetensors + multi-segment GGUF shortconv.out_proj.weight patching
+        _check_st(
+            "lfm2_dense",
+            {
+                "model.layers.0.conv.out_proj.weight": ("BF16", (R, C), raw_bf16),
+                "model.layers.0.feed_forward.w2.weight": ("BF16", (R, C), raw_bf16),
+                "model.layers.1.self_attn.out_proj.weight": ("BF16", (R, C), raw_bf16),
+                "model.layers.1.feed_forward.w2.weight": ("BF16", (R, C), raw_bf16),
+            },
+            {"model_type": "lfm2", "num_hidden_layers": 2, "hidden_size": R},
+            "lfm2", ["attn", "mlp"], 4,
+        )
+        lfm_gguf = self.root / "lfm2.gguf"
+        write_gguf(
+            lfm_gguf,
+            kv={"general.architecture": (8, "lfm2"), "lfm2.block_count": (4, 1), "lfm2.embedding_length": (4, R)},
+            tensors={
+                "blk.0.shortconv.out_proj.weight": (int(GGMLType.F32), [C, R], W.tobytes()),
+                "blk.0.ffn_down.weight": (int(GGMLType.F32), [C, R], W.tobytes()),
+            },
+        )
+        rep_lfm_g = inspect_path(lfm_gguf)
+        self.assertEqual(rep_lfm_g.suggested_preset, "lfm2")
+        cfg_lfm_g = rep_lfm_g.to_project_config()
+        patch_rep = patch_gguf_shard(
+            lfm_gguf,
+            EditSpec(Q=Q, scales=np.ones((1, 2), dtype=np.float32), comps=["attn", "mlp"]),
+            output_path=self.root / "lfm2_patched.gguf",
+            model_cfg=cfg_lfm_g.model,
+        )
+        self.assertEqual(patch_rep.n_edited_tensors, 2)
+
+        # Falcon, EXAONE, GPT-NeoX, StarCoder2, Phi-2
+        _check_st(
+            "falcon_7b",
+            {
+                "transformer.h.0.self_attention.dense.weight": ("BF16", (R, C), raw_bf16),
+                "transformer.h.0.mlp.dense_4h_to_h.weight": ("BF16", (R, C), raw_bf16),
+            },
+            {"model_type": "falcon", "num_hidden_layers": 1, "hidden_size": R},
+            "falcon", ["attn", "mlp"], 2,
+        )
+        _check_st(
+            "exaone3_8b",
+            {
+                "transformer.h.0.attn.attention.out_proj.weight": ("BF16", (R, C), raw_bf16),
+                "transformer.h.0.mlp.c_proj.weight": ("BF16", (R, C), raw_bf16),
+            },
+            {"model_type": "exaone", "num_layers": 1, "hidden_size": R},
+            "exaone", ["attn", "mlp"], 2,
+        )
+        _check_st(
+            "gpt_neox_pythia",
+            {
+                "gpt_neox.layers.0.attention.dense.weight": ("BF16", (R, C), raw_bf16),
+                "gpt_neox.layers.0.mlp.dense_4h_to_h.weight": ("BF16", (R, C), raw_bf16),
+            },
+            {"model_type": "gpt_neox", "num_hidden_layers": 1, "hidden_size": R},
+            "gpt-neox", ["attn", "mlp"], 2,
+        )
+        _check_st(
+            "starcoder2_7b",
+            {
+                "model.layers.0.self_attn.o_proj.weight": ("BF16", (R, C), raw_bf16),
+                "model.layers.0.mlp.c_proj.weight": ("BF16", (R, C), raw_bf16),
+            },
+            {"model_type": "starcoder2", "num_hidden_layers": 1, "hidden_size": R},
+            "starcoder2", ["attn", "mlp"], 2,
+        )
+        _check_st(
+            "phi2_base",
+            {
+                "model.layers.0.self_attn.dense.weight": ("BF16", (R, C), raw_bf16),
+                "model.layers.0.mlp.fc2.weight": ("BF16", (R, C), raw_bf16),
+            },
+            {"model_type": "phi", "num_hidden_layers": 1, "hidden_size": R},
+            "phi", ["attn", "mlp"], 2,
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

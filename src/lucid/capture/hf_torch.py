@@ -89,12 +89,28 @@ class HFTorchCaptureBackend(CaptureBackend):
 
         for il, layer in enumerate(layers):
             handles.append(layer.register_forward_pre_hook(_make_pre_hook(2 * il)))
-            mlp_mod = getattr(layer, "mlp", None) or getattr(layer, "feed_forward", None)
-            norm_mod = (
-                getattr(layer, "post_attention_layernorm", None)
-                or getattr(layer, "ffn_norm", None)
-                or mlp_mod
+            mlp_mod = (
+                getattr(layer, "mlp", None)
+                or getattr(layer, "feed_forward", None)
+                or getattr(layer, "block_sparse_moe", None)
+                or getattr(layer, "shared_mlp", None)
             )
+            pre_ffn_norm = getattr(layer, "pre_feedforward_layernorm", None)
+            has_post_ffn_norm = (
+                getattr(layer, "post_feedforward_layernorm", None) is not None
+                or getattr(layer, "post_mlp_layernorm", None) is not None
+            )
+            if pre_ffn_norm is not None:
+                norm_mod = pre_ffn_norm
+            elif has_post_ffn_norm:
+                norm_mod = mlp_mod
+            else:
+                norm_mod = (
+                    getattr(layer, "post_attention_layernorm", None)
+                    or getattr(layer, "ffn_norm", None)
+                    or getattr(layer, "ln_2", None)
+                    or mlp_mod
+                )
             if norm_mod is not None:
                 handles.append(norm_mod.register_forward_pre_hook(_make_pre_hook(2 * il + 1)))
 

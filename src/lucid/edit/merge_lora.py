@@ -30,6 +30,7 @@ from lucid.edit.spec import EditSpec
 DEFAULT_SUFFIX_MAP: Tuple[Tuple[str, str], ...] = (
     ("attn", ".attn_output.weight"),
     ("attn", ".ssm_out.weight"),
+    ("attn", ".shortconv.out_proj.weight"),
     ("mlp", ".ffn_down_shexp.weight"),
     ("mlp", ".ffn_down.weight"),
     ("exp", ".ffn_down_exps.weight"),

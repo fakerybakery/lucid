@@ -57,7 +57,7 @@ def _std_mlp(extra_gguf: List[str] | None = None, extra_st: List[str] | None = N
         "label": label,
         "gguf_suffixes": [".ffn_down_shexp.weight", ".ffn_down.weight", *(extra_gguf or [])],
         "safetensors_patterns": [
-            r"^(?:model\.(?:language_model\.)?|language_model\.(?:model\.)?)layers\.(\d+)\.mlp\.(?:shared_experts?\.down_proj|down_proj)\.weight$",
+            r"^(?:model\.(?:language_model\.)?|language_model\.(?:model\.)?)layers\.(\d+)\.(?:mlp|feed_forward)\.(?:shared_experts?\.down_proj|down_proj)\.weight$",
             *(extra_st or []),
         ],
         "post_norm_gguf_suffix": post_norm_gguf,
@@ -65,16 +65,25 @@ def _std_mlp(extra_gguf: List[str] | None = None, extra_st: List[str] | None = N
     }
 
 
-def _std_exp(extra_st: List[str] | None = None, label: str = "routed experts down") -> Dict[str, Any]:
+def _std_exp(extra_st: List[str] | None = None,
+             post_norm_gguf: str | None = None, post_norm_st: str | None = None,
+             label: str = "routed experts down") -> Dict[str, Any]:
     return {
         "name": "exp",
         "label": label,
         "gguf_suffixes": [".ffn_down_exps.weight"],
         "safetensors_patterns": [
-            r"^model\.(?:language_model\.)?layers\.(\d+)\.mlp\.experts\.\d+\.down_proj\.weight$",
+            r"^(?:model\.(?:language_model\.)?|language_model\.(?:model\.)?)layers\.(\d+)\.(?:mlp|feed_forward)\.experts\.\d+\.down_proj\.weight$",
+            r"^(?:model\.(?:language_model\.)?|language_model\.(?:model\.)?)layers\.(\d+)\.(?:mlp|feed_forward)\.experts\.down_proj(?:\.weight)?$",
             *(extra_st or []),
         ],
+        "post_norm_gguf_suffix": post_norm_gguf,
+        "post_norm_safetensors_pattern": post_norm_st,
     }
+
+
+_SANDWICH_ATTN_NORM_ST = r"^(?:model\.(?:language_model\.)?|language_model\.(?:model\.)?)layers\.(\d+)\.(?:post_attention_layernorm|post_self_attn_layernorm)\.weight$"
+_SANDWICH_FFW_NORM_ST = r"^(?:model\.(?:language_model\.)?|language_model\.(?:model\.)?)layers\.(\d+)\.(?:post_feedforward_layernorm|post_mlp_layernorm)\.weight$"
 
 
 PRESETS.register("llama", ArchPreset(
@@ -131,10 +140,14 @@ PRESETS.register("glm4", ArchPreset(
     components=[
         _std_attn(
             extra_st=[r"^transformer\.encoder\.layers\.(\d+)\.self_attention\.dense\.weight$"],
+            post_norm_gguf=".post_attention_norm.weight",
+            post_norm_st=_SANDWICH_ATTN_NORM_ST,
             label="attn o_proj / self_attention dense",
         ),
         _std_mlp(
             extra_st=[r"^transformer\.encoder\.layers\.(\d+)\.mlp\.dense_4h_to_h\.weight$"],
+            post_norm_gguf=".post_ffw_norm.weight",
+            post_norm_st=_SANDWICH_FFW_NORM_ST,
             label="shared-expert / dense down_proj",
         ),
     ],
@@ -303,7 +316,380 @@ PRESETS.register("mistral-large4", ArchPreset(
     ue8m0_scales=True,
 ))
 
+PRESETS.register("qwen3", ArchPreset(
+    name="qwen3",
+    arch="qwen3",
+    description="Qwen3 dense / Qwen3-VL / QwQ Transformers with enable_thinking modes",
+    components=[
+        _std_attn(label="attn o_proj"),
+        _std_mlp(label="dense mlp down_proj"),
+    ],
+    default_modes={
+        "chat": {"template_kwargs": {"enable_thinking": False}},
+        "think": {"template_kwargs": {"enable_thinking": True}},
+    },
+))
+
+PRESETS.register("qwen3-moe", ArchPreset(
+    name="qwen3-moe",
+    arch="qwen3moe",
+    description="Qwen3-MoE / Qwen3-VL-MoE (30B-A3B / 235B-A22B / Coder-480B) routed-only MoE",
+    components=[
+        _std_attn(label="attn o_proj"),
+        _std_exp(label="routed experts down_proj"),
+    ],
+    default_modes={
+        "chat": {"template_kwargs": {"enable_thinking": False}},
+        "think": {"template_kwargs": {"enable_thinking": True}},
+    },
+))
+
+PRESETS.register("gemma", ArchPreset(
+    name="gemma",
+    arch="gemma3",
+    description="Google Gemma 2 / Gemma 3 / Gemma 3n / Gemma 4 / PaliGemma with sandwich post-norm gains",
+    components=[
+        _std_attn(
+            post_norm_gguf=".post_attention_norm.weight",
+            post_norm_st=_SANDWICH_ATTN_NORM_ST,
+            label="attn o_proj (gain-corrected)",
+        ),
+        _std_mlp(
+            post_norm_gguf=".post_ffw_norm.weight",
+            post_norm_st=_SANDWICH_FFW_NORM_ST,
+            label="MLP down_proj (gain-corrected)",
+        ),
+        _std_exp(
+            post_norm_gguf=".post_ffw_norm.weight",
+            post_norm_st=_SANDWICH_FFW_NORM_ST,
+            label="routed experts down_proj (gain-corrected)",
+        ),
+    ],
+    use_post_norm_gains=True,
+))
+
+PRESETS.register("deepseek", ArchPreset(
+    name="deepseek",
+    arch="deepseek2",
+    description="DeepSeek-V2 / V3 / V3.1 / V3.2 / R1 / Kimi-K2 MLA MoE (BF16 or FP8 _scale_inv)",
+    components=[
+        _std_attn(label="MLA attn o_proj"),
+        _std_mlp(label="shared_experts / dense down_proj"),
+    ],
+    end_think_token="</think>",
+))
+
+PRESETS.register("llama4", ArchPreset(
+    name="llama4",
+    arch="llama4",
+    description="Meta Llama 4 Scout / Maverick multimodal MoE (feed_forward.shared_expert + dense)",
+    components=[
+        _std_attn(label="attn o_proj"),
+        _std_mlp(label="feed_forward shared_expert / dense down_proj"),
+    ],
+))
+
+PRESETS.register("gpt-oss", ArchPreset(
+    name="gpt-oss",
+    arch="gpt-oss",
+    description="OpenAI gpt-oss-20B / 120B routed-only MoE with Harmony reasoning channel format",
+    components=[
+        _std_attn(label="attn o_proj"),
+        _std_exp(label="routed experts down_proj"),
+    ],
+    end_think_token="<|channel|>final<|message|>",
+    request_special_tokens=True,
+    default_modes={
+        "chat": {"template_kwargs": {"reasoning_effort": "low"}},
+        "think": {"template_kwargs": {"reasoning_effort": "high"}},
+    },
+))
+
+PRESETS.register("phi", ArchPreset(
+    name="phi",
+    arch="phi3",
+    description="Microsoft Phi-2 / Phi-3 / Phi-3.5 / Phi-4 / Phi-4-mini / Phi-4-reasoning",
+    components=[
+        _std_attn(
+            extra_st=[r"^(?:model\.(?:language_model\.)?|language_model\.(?:model\.)?)layers\.(\d+)\.self_attn\.dense\.weight$"],
+            label="attn o_proj / dense",
+        ),
+        _std_mlp(
+            extra_st=[r"^(?:model\.(?:language_model\.)?|language_model\.(?:model\.)?)layers\.(\d+)\.mlp\.fc2\.weight$"],
+            label="MLP down_proj / fc2",
+        ),
+    ],
+))
+
+PRESETS.register("cohere", ArchPreset(
+    name="cohere",
+    arch="command-r",
+    description="Cohere Command R / Command R+ / Command A / Aya Expanse / Aya Vision",
+    components=[
+        _std_attn(label="attn o_proj"),
+        _std_mlp(label="MLP down_proj"),
+    ],
+))
+
+PRESETS.register("olmo2", ArchPreset(
+    name="olmo2",
+    arch="olmo2",
+    description="AllenAI OLMo 2 / OLMo 3 post-norm Transformers with post-norm gain correction",
+    components=[
+        _std_attn(
+            post_norm_gguf=".post_attention_norm.weight",
+            post_norm_st=_SANDWICH_ATTN_NORM_ST,
+            label="attn o_proj (gain-corrected)",
+        ),
+        _std_mlp(
+            post_norm_gguf=".post_ffw_norm.weight",
+            post_norm_st=_SANDWICH_FFW_NORM_ST,
+            label="MLP down_proj (gain-corrected)",
+        ),
+    ],
+    use_post_norm_gains=True,
+))
+
+PRESETS.register("olmoe", ArchPreset(
+    name="olmoe",
+    arch="olmoe",
+    description="AllenAI OLMoE / Step-3.5 / Solar-Open standard routed-only MoE (no shared expert)",
+    components=[
+        _std_attn(label="attn o_proj"),
+        _std_exp(label="routed experts down_proj"),
+    ],
+))
+
+PRESETS.register("minimax", ArchPreset(
+    name="minimax",
+    arch="minimax-m2",
+    description="MiniMax-M1 / M2 / M2.1 / M2.5 / Text-01 sparse MoE with Lightning/full attention",
+    components=[
+        _std_attn(
+            extra_st=[r"^(?:model\.(?:language_model\.)?|language_model\.(?:model\.)?)layers\.(\d+)\.self_attn\.out_proj\.weight$"],
+            label="attn o_proj / lightning out_proj",
+        ),
+        _std_exp(
+            extra_st=[r"^(?:model\.(?:language_model\.)?|language_model\.(?:model\.)?)layers\.(\d+)\.block_sparse_moe\.experts\.\d+\.w2\.weight$"],
+            label="block_sparse_moe experts w2",
+        ),
+    ],
+    end_think_token="</think>",
+))
+
+PRESETS.register("internlm", ArchPreset(
+    name="internlm",
+    arch="internlm2",
+    description="InternLM2 / InternLM2.5 / InternLM3 / InternVL2.5 / InternVL3 Transformers",
+    components=[
+        _std_attn(
+            extra_st=[r"^(?:model\.(?:language_model\.)?|language_model\.(?:model\.)?)layers\.(\d+)\.attention\.wo\.weight$"],
+            label="attention wo / o_proj",
+        ),
+        _std_mlp(
+            extra_st=[r"^(?:model\.(?:language_model\.)?|language_model\.(?:model\.)?)layers\.(\d+)\.feed_forward\.w2\.weight$"],
+            label="feed_forward w2 / down_proj",
+        ),
+    ],
+))
+
+PRESETS.register("granite", ArchPreset(
+    name="granite",
+    arch="granite",
+    description="IBM Granite 3.x / 4.0 dense, MoE, and Hybrid Mamba-2 Transformers",
+    components=[
+        _std_attn(
+            extra_gguf=[".ssm_out.weight"],
+            extra_st=[r"^model\.layers\.(\d+)\.mamba\.out_proj\.weight$"],
+            label="attn o_proj / mamba out_proj",
+        ),
+        _std_mlp(
+            extra_st=[r"^model\.layers\.(\d+)\.shared_mlp\.output_linear\.weight$"],
+            label="MLP down_proj / shared_mlp output_linear",
+        ),
+        _std_exp(
+            extra_st=[r"^model\.layers\.(\d+)\.block_sparse_moe\.output_linear\.weight$"],
+            label="block_sparse_moe output_linear",
+        ),
+    ],
+))
+
+PRESETS.register("nemotron-h", ArchPreset(
+    name="nemotron-h",
+    arch="nemotron_h",
+    description="NVIDIA Nemotron-H / Nemotron-3-Nano / Super block-alternating Mamba-2 + Attention + MoE hybrid",
+    components=[
+        {
+            "name": "attn",
+            "label": "mixer writer (mamba / attn / mlp / shared_experts)",
+            "gguf_suffixes": [
+                ".attn_output.weight",
+                ".ssm_out.weight",
+                ".ffn_down_shexp.weight",
+                ".ffn_down.weight",
+            ],
+            "safetensors_patterns": [
+                r"^backbone\.layers\.(\d+)\.mixer\.(?:o_proj|out_proj|down_proj|shared_experts?\.down_proj)\.weight$",
+                r"^model\.layers\.(\d+)\.(?:self_attn\.o_proj|mamba\.out_proj|mlp\.(?:shared_experts?\.down_proj|down_proj))\.weight$",
+            ],
+        },
+    ],
+))
+
+PRESETS.register("jamba", ArchPreset(
+    name="jamba",
+    arch="jamba",
+    description="AI21 Jamba 1.5 / Falcon-H1 / Bamba / Zamba2 hybrid Mamba + Attention + FFN/MoE",
+    components=[
+        _std_attn(
+            extra_gguf=[".ssm_out.weight"],
+            extra_st=[r"^model\.layers\.(\d+)\.mamba\.out_proj\.weight$"],
+            label="attn o_proj / mamba out_proj",
+        ),
+        _std_mlp(label="feed_forward / mlp down_proj"),
+        _std_exp(label="feed_forward experts down_proj"),
+    ],
+))
+
+PRESETS.register("lfm2", ArchPreset(
+    name="lfm2",
+    arch="lfm2",
+    description="Liquid AI LFM2 / LFM2-MoE hybrid short-conv + attention Transformers",
+    components=[
+        _std_attn(
+            extra_gguf=[".shortconv.out_proj.weight"],
+            extra_st=[
+                r"^model\.layers\.(\d+)\.self_attn\.out_proj\.weight$",
+                r"^model\.layers\.(\d+)\.conv\.out_proj\.weight$",
+            ],
+            label="self_attn / conv out_proj",
+        ),
+        _std_mlp(
+            extra_st=[r"^model\.layers\.(\d+)\.feed_forward\.w2\.weight$"],
+            label="feed_forward w2",
+        ),
+        _std_exp(
+            extra_st=[r"^model\.layers\.(\d+)\.feed_forward\.experts\.\d+\.w2\.weight$"],
+            label="feed_forward experts w2",
+        ),
+    ],
+))
+
+PRESETS.register("falcon", ArchPreset(
+    name="falcon",
+    arch="falcon",
+    description="TII Falcon 1 / Falcon 2 Transformers (transformer.h.* layout)",
+    components=[
+        _std_attn(
+            extra_st=[r"^transformer\.h\.(\d+)\.self_attention\.dense\.weight$"],
+            label="self_attention dense",
+        ),
+        _std_mlp(
+            extra_st=[r"^transformer\.h\.(\d+)\.mlp\.dense_4h_to_h\.weight$"],
+            label="mlp dense_4h_to_h",
+        ),
+    ],
+))
+
+PRESETS.register("exaone", ArchPreset(
+    name="exaone",
+    arch="exaone",
+    description="LG EXAONE 3.0 / 3.5 / 4.0 / EXAONE-Deep Transformers",
+    components=[
+        _std_attn(
+            extra_st=[r"^transformer\.h\.(\d+)\.attn\.attention\.out_proj\.weight$"],
+            post_norm_gguf=".post_attention_norm.weight",
+            post_norm_st=_SANDWICH_ATTN_NORM_ST,
+            label="attn out_proj / o_proj",
+        ),
+        _std_mlp(
+            extra_st=[r"^transformer\.h\.(\d+)\.mlp\.c_proj\.weight$"],
+            post_norm_gguf=".post_ffw_norm.weight",
+            post_norm_st=_SANDWICH_FFW_NORM_ST,
+            label="mlp c_proj / down_proj",
+        ),
+    ],
+    end_think_token="</think>",
+))
+
+PRESETS.register("gpt-neox", ArchPreset(
+    name="gpt-neox",
+    arch="gptneox",
+    description="EleutherAI GPT-NeoX / Pythia Transformers (gpt_neox.layers.* layout)",
+    components=[
+        _std_attn(
+            extra_st=[r"^gpt_neox\.layers\.(\d+)\.attention\.dense\.weight$"],
+            label="attention dense",
+        ),
+        _std_mlp(
+            extra_st=[r"^gpt_neox\.layers\.(\d+)\.mlp\.dense_4h_to_h\.weight$"],
+            label="mlp dense_4h_to_h",
+        ),
+    ],
+))
+
+PRESETS.register("starcoder2", ArchPreset(
+    name="starcoder2",
+    arch="starcoder2",
+    description="BigCode StarCoder2 code Transformers (self_attn.o_proj + mlp.c_proj)",
+    components=[
+        _std_attn(label="attn o_proj"),
+        _std_mlp(
+            extra_st=[r"^model\.layers\.(\d+)\.mlp\.c_proj\.weight$"],
+            label="mlp c_proj",
+        ),
+    ],
+))
+
 ARCH_TO_PRESET: Dict[str, str] = {
+    # Llama & standard HF dense/VLM families
+    "llama": "llama",
+    "llama2": "llama",
+    "llama3": "llama",
+    "mllama": "llama",
+    "smollm3": "llama",
+    "codellama": "llama",
+    "yi": "llama",
+    "baichuan": "llama",
+    "orion": "llama",
+    "aquila": "llama",
+    "stablelm": "llama",
+    "nemotron": "llama",
+    "solar": "llama",
+    "olmo": "llama",
+    "seed_oss": "llama",
+    "seed-oss": "llama",
+    "arcee": "llama",
+    "afm7": "llama",
+    "mimo": "llama",
+    "mimo_v2_flash": "llama",
+    "ernie4_5": "llama",
+    "ernie45": "llama",
+    "hunyuan_v1_dense": "llama",
+    "hunyuan_dense": "llama",
+    "apertus": "llama",
+    "chameleon": "llama",
+    "llava": "llama",
+    "llava_next": "llama",
+    "qwen2": "llama",
+    "qwen2_moe": "llama",
+    "qwen2moe": "llama",
+    "qwen2_vl": "llama",
+    "qwen2_5_vl": "llama",
+    # Llama 4
+    "llama4": "llama4",
+    "llama4_text": "llama4",
+    # Qwen3 / Qwen3.5 / Qwen3.8
+    "qwen3": "qwen3",
+    "qwen3_vl": "qwen3",
+    "qwen3_vl_text": "qwen3",
+    "qwen3vl": "qwen3",
+    "qwq": "qwen3",
+    "qwen3_moe": "qwen3-moe",
+    "qwen3moe": "qwen3-moe",
+    "qwen3_vl_moe": "qwen3-moe",
+    "qwen3_vl_moe_text": "qwen3-moe",
+    "qwen3vlmoe": "qwen3-moe",
     "qwen3_5": "qwen35",
     "qwen3_5_text": "qwen35",
     "qwen35": "qwen35",
@@ -320,6 +706,40 @@ ARCH_TO_PRESET: Dict[str, str] = {
     "qwen3_8_flash_next": "qwen4exp",
     "qwen38_flash_next": "qwen4exp",
     "qwen38-flash-next": "qwen4exp",
+    # Gemma
+    "gemma": "gemma",
+    "gemma2": "gemma",
+    "gemma3": "gemma",
+    "gemma3_text": "gemma",
+    "gemma3n": "gemma",
+    "gemma3n_text": "gemma",
+    "gemma4": "gemma",
+    "gemma4_text": "gemma",
+    "paligemma": "gemma",
+    "recurrentgemma": "gemma",
+    # DeepSeek / Kimi / shared-expert MoEs
+    "deepseek": "deepseek",
+    "deepseek2": "deepseek",
+    "deepseek_v2": "deepseek",
+    "deepseek_v3": "deepseek",
+    "deepseek_v32": "deepseek",
+    "deepseek_vl": "deepseek",
+    "deepseek_vl_v2": "deepseek",
+    "kimi_k2": "deepseek",
+    "kimi_k25": "deepseek",
+    "kimi_vl": "deepseek",
+    "moonlight": "deepseek",
+    "pangu_ultra_moe": "deepseek",
+    "ernie4_5_moe": "deepseek",
+    "ernie45moe": "deepseek",
+    "hunyuan_v1_moe": "deepseek",
+    "hunyuan_moe": "deepseek",
+    "dots1": "deepseek",
+    # OpenAI gpt-oss
+    "gpt-oss": "gpt-oss",
+    "gpt_oss": "gpt-oss",
+    "gptoss": "gpt-oss",
+    # GLM
     "glm4": "glm4",
     "glm4_moe": "glm4",
     "glm4_moe_lite": "glm4",
@@ -330,7 +750,10 @@ ARCH_TO_PRESET: Dict[str, str] = {
     "glm5-next": "glm5-next",
     "glm5_next": "glm5-next",
     "glm53_flash": "glm5-next",
+    # Mistral & Mixtral
     "mixtral": "mixtral",
+    "phimoe": "mixtral",
+    "phi3_moe": "mixtral",
     "mistral": "mistral",
     "mistral3": "mistral",
     "ministral": "mistral",
@@ -339,6 +762,79 @@ ARCH_TO_PRESET: Dict[str, str] = {
     "mistral-large4": "mistral-large4",
     "mistral_large4": "mistral-large4",
     "mistral4": "mistral-large4",
+    # Phi
+    "phi": "phi",
+    "phi2": "phi",
+    "phi3": "phi",
+    "phi4": "phi",
+    "phi4mm": "phi",
+    "phi4_multimodal": "phi",
+    # Cohere / Command R / Aya
+    "cohere": "cohere",
+    "cohere2": "cohere",
+    "cohere2_vision": "cohere",
+    "command-r": "cohere",
+    "command_r": "cohere",
+    "aya_vision": "cohere",
+    # OLMo / OLMoE & standard routed-only MoEs
+    "olmo2": "olmo2",
+    "olmo3": "olmo2",
+    "olmo_2": "olmo2",
+    "olmo_3": "olmo2",
+    "olmoe": "olmoe",
+    "olmo_moe": "olmoe",
+    "flex_olmo": "olmoe",
+    "grok": "olmoe",
+    "grok1": "olmoe",
+    "step3p5": "olmoe",
+    "step3_5": "olmoe",
+    "solar_open": "olmoe",
+    # MiniMax
+    "minimax": "minimax",
+    "minimax_m2": "minimax",
+    "minimax-m2": "minimax",
+    "minimax2": "minimax",
+    "minimax_text_01": "minimax",
+    "minimax_m1": "minimax",
+    # InternLM / InternVL
+    "internlm": "internlm",
+    "internlm2": "internlm",
+    "internlm3": "internlm",
+    "internvl": "internlm",
+    "internvl_chat": "internlm",
+    # Granite
+    "granite": "granite",
+    "granitemoe": "granite",
+    "granitemoeshared": "granite",
+    "granitemoehybrid": "granite",
+    "granitehybrid": "granite",
+    # Hybrid SSM / Mamba / ShortConv
+    "nemotron-h": "nemotron-h",
+    "nemotron_h": "nemotron-h",
+    "nemotron_h_moe": "nemotron-h",
+    "nemotronh": "nemotron-h",
+    "jamba": "jamba",
+    "bamba": "jamba",
+    "falcon_h1": "jamba",
+    "falcon-h1": "jamba",
+    "falconh1": "jamba",
+    "zamba2": "jamba",
+    "plamo2": "jamba",
+    "lfm2": "lfm2",
+    "lfm2_moe": "lfm2",
+    "lfm2moe": "lfm2",
+    # Falcon / EXAONE / GPT-NeoX / StarCoder2
+    "falcon": "falcon",
+    "refinedweb": "falcon",
+    "refinedwebmodel": "falcon",
+    "exaone": "exaone",
+    "exaone3": "exaone",
+    "exaone4": "exaone",
+    "gpt-neox": "gpt-neox",
+    "gpt_neox": "gpt-neox",
+    "gptneox": "gpt-neox",
+    "pythia": "gpt-neox",
+    "starcoder2": "starcoder2",
 }
 
 
@@ -418,19 +914,29 @@ class InspectionReport:
         preset = PRESETS.get(self.suggested_preset) if self.suggested_preset and PRESETS.has(self.suggested_preset) else None
 
         if preset is not None:
-            comps = [ComponentConfig(**c) for c in preset.components if c["name"] in self.detected_components or c["name"] in ("attn", "mlp")]
-            if not comps:
+            if self.detected_components:
+                comps = [ComponentConfig(**c) for c in preset.components if c["name"] in self.detected_components]
+                if not comps:
+                    comps = [ComponentConfig(**c) for c in preset.components]
+            else:
                 comps = [ComponentConfig(**c) for c in preset.components]
         else:
             comps = []
             if "attn" in self.detected_components:
+                extra_attn_gguf = []
+                if any("ssm_out" in s for s in self.detected_components["attn"]):
+                    extra_attn_gguf.append(".ssm_out.weight")
+                if any("shortconv.out_proj" in s for s in self.detected_components["attn"]):
+                    extra_attn_gguf.append(".shortconv.out_proj.weight")
                 comps.append(ComponentConfig(**_std_attn(
-                    extra_gguf=[".ssm_out.weight"] if any("ssm_out" in s for s in self.detected_components["attn"]) else None,
+                    extra_gguf=extra_attn_gguf or None,
                     post_norm_gguf=".post_attention_norm.weight" if self.has_sandwich_norms else None,
+                    post_norm_st=_SANDWICH_ATTN_NORM_ST if self.has_sandwich_norms else None,
                 )))
             if "mlp" in self.detected_components:
                 comps.append(ComponentConfig(**_std_mlp(
                     post_norm_gguf=".post_ffw_norm.weight" if self.has_sandwich_norms else None,
+                    post_norm_st=_SANDWICH_FFW_NORM_ST if self.has_sandwich_norms else None,
                 )))
             if "rup" in self.detected_components:
                 comps.append(ComponentConfig(
@@ -439,9 +945,13 @@ class InspectionReport:
                     gguf_suffixes=[".ffn_routed_up.weight"],
                     safetensors_patterns=[r"^model\.(?:language_model\.)?layers\.(\d+)\.mlp\.routed_expert_up_proj\.weight$"],
                     post_norm_gguf_suffix=".post_ffw_norm.weight" if self.has_sandwich_norms else None,
+                    post_norm_safetensors_pattern=_SANDWICH_FFW_NORM_ST if self.has_sandwich_norms else None,
                 ))
             if "exp" in self.detected_components and not ("mlp" in self.detected_components or "rup" in self.detected_components):
-                comps.append(ComponentConfig(**_std_exp()))
+                comps.append(ComponentConfig(**_std_exp(
+                    post_norm_gguf=".post_ffw_norm.weight" if self.has_sandwich_norms else None,
+                    post_norm_st=_SANDWICH_FFW_NORM_ST if self.has_sandwich_norms else None,
+                )))
             if not comps:
                 comps = [ComponentConfig(**_std_attn()), ComponentConfig(**_std_mlp())]
 
@@ -519,7 +1029,7 @@ def inspect_gguf(path: str | Path) -> InspectionReport:
             continue
         il, rest = int(m.group(1)), m.group(2)
         max_blk = max(max_blk, il)
-        if rest in ("attn_output.weight", "ssm_out.weight"):
+        if rest in ("attn_output.weight", "ssm_out.weight", "shortconv.out_proj.weight"):
             detected.setdefault("attn", []).append(name)
             if not n_embd and len(ne) >= 2:
                 n_embd = int(ne[1])
@@ -574,10 +1084,23 @@ def inspect_safetensors_dir(model_dir: str | Path) -> InspectionReport:
 
     arch = str(
         text_cfg.get("model_type")
+        or cfg_json.get("model_type")
         or (cfg_json.get("architectures") or ["unknown"])[0]
     )
-    n_layer = int(text_cfg.get("num_hidden_layers") or text_cfg.get("n_layers") or 0)
-    n_embd = int(text_cfg.get("hidden_size") or text_cfg.get("dim") or 0)
+    n_layer = int(
+        text_cfg.get("num_hidden_layers")
+        or text_cfg.get("n_layers")
+        or text_cfg.get("num_layers")
+        or text_cfg.get("n_layer")
+        or 0
+    )
+    n_embd = int(
+        text_cfg.get("hidden_size")
+        or text_cfg.get("dim")
+        or text_cfg.get("n_embd")
+        or text_cfg.get("d_model")
+        or 0
+    )
 
     # Read first shard header (plus any shard with layer 0) for dtype & scale inference
     shards = sorted(set(weight_map.values()))
@@ -613,17 +1136,31 @@ def inspect_safetensors_dir(model_dir: str | Path) -> InspectionReport:
         if "post_feedforward_layernorm" in name or "post_mlp_layernorm" in name:
             has_post_ffw = True
 
-        m_layer = re.search(r"(?:^|\.)layers\.(\d+)\.", name)
+        m_layer = re.search(r"(?:^|\.)(?:layers|h)\.(\d+)\.", name)
         if m_layer:
             max_layer = max(max_layer, int(m_layer.group(1)))
 
-        if re.search(r"(?:self_attn\.o_proj|linear_attn\.out_proj|attention\.o_proj|attention\.dense|self_attention\.dense|attention\.wo|attn\.wo_b|attn\.wo_ud)\.weight$", name):
+        if re.search(
+            r"(?:self_attn\.(?:o_proj|out_proj|dense)|linear_attn\.out_proj|mamba\.out_proj|conv\.out_proj|"
+            r"mixer\.(?:o_proj|out_proj)|attn\.attention\.out_proj|attention\.(?:o_proj|dense|wo)|"
+            r"self_attention\.dense|attn\.wo_b|attn\.wo_ud)\.weight$",
+            name,
+        ):
             detected.setdefault("attn", []).append(name)
             if not n_embd and name in sample_headers:
                 n_embd = int(sample_headers[name]["shape"][0])
-        elif re.search(r"(?:shared_experts?\.down_proj|shared_experts\.w2|feed_forward\.w2|mlp\.down_proj|mlp\.dense_4h_to_h)\.weight$", name):
+        elif re.search(
+            r"(?:shared_experts?\.down_proj|shared_experts\.w2|feed_forward\.(?:w2|down_proj)|"
+            r"shared_mlp\.output_linear|mixer\.(?:down_proj|shared_experts?\.down_proj)|"
+            r"mlp\.(?:down_proj|dense_4h_to_h|fc2|c_proj))\.weight$",
+            name,
+        ):
             detected.setdefault("mlp", []).append(name)
-        elif re.search(r"(?:experts\.\d+\.down_proj\.weight|block_sparse_moe\.experts\.\d+\.w2\.weight|experts\.down_proj(?:\.weight)?|experts\.w2_weight)$", name):
+        elif re.search(
+            r"(?:experts\.\d+\.down_proj\.weight|(?:block_sparse_moe|feed_forward)\.experts\.\d+\.w2\.weight|"
+            r"block_sparse_moe\.output_linear\.weight|experts\.down_proj(?:\.weight)?|experts\.w2_weight)$",
+            name,
+        ):
             detected.setdefault("exp", []).append(name)
         elif re.search(r"routed_expert_up_proj\.weight$", name):
             detected.setdefault("rup", []).append(name)
@@ -646,6 +1183,7 @@ def inspect_safetensors_dir(model_dir: str | Path) -> InspectionReport:
     # Heuristic preset match
     suggested = resolve_preset_for_arch(arch)
     if suggested is None:
+        all_det = [s for vals in detected.values() for s in vals]
         if index_name == "consolidated.safetensors.index.json" and scale_suffix == ".qscale_weight":
             suggested = "mistral-large4"
         elif index_name == "consolidated.safetensors.index.json":
@@ -654,10 +1192,32 @@ def inspect_safetensors_dir(model_dir: str | Path) -> InspectionReport:
             suggested = "hy_v4_flash"
         elif any("w2_weight" in s for s in detected.get("exp", [])):
             suggested = "inkling2_loop"
-        elif any("block_sparse_moe" in s for s in detected.get("exp", [])):
-            suggested = "mixtral"
         elif any("wo_b" in s for s in detected.get("attn", [])):
             suggested = "deepseek-v4"
+        elif any(s.startswith("backbone.layers.") and ".mixer." in s for s in all_det):
+            suggested = "nemotron-h"
+        elif any(s.startswith("gpt_neox.layers.") for s in all_det):
+            suggested = "gpt-neox"
+        elif any(".attn.attention.out_proj." in s for s in detected.get("attn", [])):
+            suggested = "exaone"
+        elif any(s.startswith("transformer.h.") and ".self_attention.dense." in s for s in detected.get("attn", [])):
+            suggested = "falcon"
+        elif any(".conv.out_proj." in s for s in detected.get("attn", [])):
+            suggested = "lfm2"
+        elif any("output_linear" in s for s in all_det):
+            suggested = "granite"
+        elif any(".mamba.out_proj." in s for s in detected.get("attn", [])):
+            suggested = "jamba"
+        elif any(".attention.wo." in s for s in detected.get("attn", [])):
+            suggested = "internlm"
+        elif any(".mlp.fc2." in s for s in detected.get("mlp", [])):
+            suggested = "phi"
+        elif any(".mlp.c_proj." in s for s in detected.get("mlp", [])):
+            suggested = "starcoder2"
+        elif any("block_sparse_moe" in s for s in detected.get("exp", [])):
+            suggested = "mixtral"
+        elif "exp" in detected and "mlp" not in detected and "rup" not in detected:
+            suggested = "olmoe"
 
     warnings: List[str] = []
     if has_post_attn and has_post_ffw:

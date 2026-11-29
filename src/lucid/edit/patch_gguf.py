@@ -43,6 +43,7 @@ from lucid.edit.spec import EditSpec
 DEFAULT_GGUF_KIND: Dict[str, str] = {
     "attn_output": "attn",
     "ssm_out": "attn",
+    "shortconv.out_proj": "attn",
     "ffn_down_shexp": "mlp",
     "ffn_down": "mlp",
     "ffn_down_exps": "exp",
@@ -417,9 +418,12 @@ def patch_gguf_shard(
     todo: List[Tuple[str, int, List[int], int, float, int, int]] = []
     for name, info in hdr.tensors.items():
         parts = name.split(".")
-        if len(parts) != 4 or parts[0] != "blk" or parts[2] not in kind_map or parts[3] != "weight":
+        if len(parts) < 4 or parts[0] != "blk" or not parts[1].isdigit() or parts[-1] != "weight":
             continue
-        il, ci = int(parts[1]), kind_map[parts[2]]
+        kind_key = ".".join(parts[2:-1])
+        if kind_key not in kind_map:
+            continue
+        il, ci = int(parts[1]), kind_map[kind_key]
         if il < edit.n_layer and edit.scales[il, ci] != 0:
             todo.append((name, info.qtype, info.ne, info.offset, float(edit.scales[il, ci]), il, ci))
     todo.sort()

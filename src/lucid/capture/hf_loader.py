@@ -89,7 +89,7 @@ def _load_causal_or_vlm(model_id: str, config: Any, causal_cls: Any, load_kwargs
 
 
 def find_decoder_layers(model: Any) -> Any:
-    """Locate the transformer decoder layers list across dense, MoE, and VLM model wrappers."""
+    """Locate the transformer decoder layers list across dense, MoE, hybrid, and VLM model wrappers."""
     for path in (
         ("model", "language_model", "layers"),
         ("model", "language_model", "model", "layers"),
@@ -97,6 +97,9 @@ def find_decoder_layers(model: Any) -> Any:
         ("language_model", "layers"),
         ("model", "layers"),
         ("model", "llm", "layers"),
+        ("backbone", "layers"),
+        ("gpt_neox", "layers"),
+        ("transformer", "encoder", "layers"),
         ("transformer", "h"),
         ("layers",),
     ):
@@ -115,11 +118,13 @@ def find_decoder_layers(model: Any) -> Any:
 
 def get_hidden_size(model: Any) -> int:
     cfg = model.config
-    if hasattr(cfg, "text_config") and hasattr(cfg.text_config, "hidden_size"):
-        return int(cfg.text_config.hidden_size)
-    for attr in ("hidden_size", "n_embd", "dim"):
-        if hasattr(cfg, attr):
-            return int(getattr(cfg, attr))
+    text_cfg = getattr(cfg, "text_config", None)
+    for src in (text_cfg, cfg):
+        if src is None:
+            continue
+        for attr in ("hidden_size", "n_embd", "dim", "d_model"):
+            if hasattr(src, attr):
+                return int(getattr(src, attr))
     raise RuntimeError("Could not determine hidden_size from Hugging Face model config")
 
 

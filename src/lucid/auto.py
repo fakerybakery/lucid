@@ -29,7 +29,7 @@ from lucid.edit.merge_lora import build_merged_lora
 from lucid.edit.patch_gguf import patch_gguf_shard
 from lucid.edit.spec import EditSpec, build_edit_spec
 from lucid.eval.judges import Judge, build_judge
-from lucid.presets.models import inspect_path
+from lucid.presets.models import PRESETS, inspect_path
 from lucid.presets.tasks import TASKS
 from lucid.reporting.cards import render_model_card
 from lucid.reporting.charts import render_stats_figure
@@ -105,6 +105,9 @@ def infer_prompt_config(template_str: str, base: Optional[PromptConfig] = None) 
     if "<|content_text|>" in template_str:
         cfg.end_think_token = "<|content_text|>"
         cfg.request_special_tokens = True
+    elif "<|channel|>final<|message|>" in template_str or ("<|channel|>" in template_str and "<|message|>" in template_str):
+        cfg.end_think_token = "<|channel|>final<|message|>"
+        cfg.request_special_tokens = True
     elif "[/THINK]" in template_str:
         cfg.end_think_token = "[/THINK]"
     elif "</think>" in template_str:
@@ -148,7 +151,8 @@ def build_auto_config(
         rep = inspect_path(p)
         cfg = rep.to_project_config(name=name)
         tpl = load_chat_template(model_source=p)
-        if not rep.suggested_preset:
+        preset = PRESETS.get(rep.suggested_preset) if rep.suggested_preset and PRESETS.has(rep.suggested_preset) else None
+        if preset is None or not preset.default_modes:
             cfg.prompts = infer_prompt_config(tpl, cfg.prompts)
     else:
         # Hugging Face Hub repo ID (resolved lazily by transformers)
