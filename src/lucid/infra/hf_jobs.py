@@ -150,12 +150,20 @@ def _lucid_run_cli_args(spec: HFJobSpec) -> List[str]:
 
 def build_hf_job_env(spec: HFJobSpec) -> Dict[str, str]:
     """Non-sensitive environment variables injected into the HF Jobs container."""
-    return {
+    env = {
         "LUCID_SOURCE_MODEL": spec.source_model,
         "LUCID_DEST_REPO": spec.dest_repo,
         "PYTHONUNBUFFERED": "1",
         "TOKENIZERS_PARALLELISM": "false",
     }
+    if _is_local_lucid_dir(spec.lucid_source):
+        b64_payload = _pack_local_lucid_b64(Path(spec.lucid_source))
+        chunk_size = 60_000
+        chunks = [b64_payload[i : i + chunk_size] for i in range(0, len(b64_payload), chunk_size)]
+        env["LUCID_BUNDLE_N"] = str(len(chunks))
+        for idx, ch in enumerate(chunks):
+            env[f"LUCID_BUNDLE_{idx}"] = ch
+    return env
 
 
 def _is_local_lucid_dir(source: str) -> bool:
@@ -226,11 +234,11 @@ def build_hf_job_command(spec: HFJobSpec) -> List[str]:
     run_cmd = " ".join(run_parts)
 
     if is_local:
-        b64_payload = _pack_local_lucid_b64(Path(spec.lucid_source))
         unpack_cmd = (
             "python - <<'__LUCID_UNPACK__'\n"
-            "import base64, io, tarfile\n"
-            f"raw = base64.b64decode({b64_payload!r})\n"
+            "import base64, io, os, tarfile\n"
+            "n = int(os.environ['LUCID_BUNDLE_N'])\n"
+            "raw = base64.b64decode(''.join(os.environ[f'LUCID_BUNDLE_{i}'] for i in range(n)))\n"
             "with tarfile.open(fileobj=io.BytesIO(raw), mode='r:xz') as tf:\n"
             "    tf.extractall('/tmp/lucid_src')\n"
             "__LUCID_UNPACK__"
