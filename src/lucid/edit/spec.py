@@ -16,11 +16,33 @@ from lucid.config import ModelConfig
 from lucid.search.kernels import compute_scales_matrix
 
 
+def project_weight_matrix(
+    W: np.ndarray,
+    Q: np.ndarray,
+    scale: float,
+    *,
+    norm_preserving: bool = False,
+    max_norm_ratio: float = 1.5,
+) -> np.ndarray:
+    """Apply directional projection `W' = W - s Q Q^T W` with optional column-wise norm preservation.
+
+    Column-wise rescaling multiplies each output column by a positive scalar, keeping `Q^T W' = 0`
+    exact at `scale = 1.0` while preserving feature norms across layers.
+    """
+    W_out = W - scale * np.einsum("dk,...kc->...dc", Q, np.einsum("dk,...dc->...kc", Q, W))
+    if norm_preserving and abs(scale) > 1e-8:
+        n0 = np.linalg.norm(W, axis=-2, keepdims=True)
+        n1 = np.linalg.norm(W_out, axis=-2, keepdims=True)
+        ratio = np.where(n1 > 1e-8, np.clip(n0 / np.maximum(n1, 1e-8), 1.0, max_norm_ratio), 1.0)
+        W_out = W_out * ratio.astype(W_out.dtype, copy=False)
+    return W_out
+
+
 @dataclass
 class EditSpec:
     """Complete mathematical specification of a low-rank residual-stream realignment edit."""
 
-    Q: np.ndarray                          # (n_embd, k) float32, orthonormal columns
+    Q: np.ndarray                          # (n_embd, k) or per-layer (n_layer, n_embd, k) float32
     scales: np.ndarray                     # (n_layer, n_comps) float32
     comps: List[str]                       # length n_comps
     params: Dict[str, Any] = field(default_factory=dict)
@@ -32,15 +54,18 @@ class EditSpec:
     arch: str = ""
     layer_lo: int = 0
     layer_hi: Optional[int] = None
+    norm_preserving: bool = False
     metadata: Dict[str, Any] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         self.Q = np.asarray(self.Q, dtype=np.float32)
         self.scales = np.asarray(self.scales, dtype=np.float32)
-        if self.Q.ndim != 2:
-            raise ValueError(f"Q must be 2D (n_embd, k), got shape {self.Q.shape}")
+        if self.Q.ndim not in (2, 3):
+            raise ValueError(f"Q must be 2D (n_embd, k) or 3D (n_layer, n_embd, k), got shape {self.Q.shape}")
         if self.scales.ndim != 2:
             raise ValueError(f"scales must be 2D (n_layer, n_comps), got shape {self.scales.shape}")
+        if self.Q.ndim == 3 and self.Q.shape[0] != self.scales.shape[0]:
+            raise ValueError(f"3D Q layers ({self.Q.shape[0]}) != scales layers ({self.scales.shape[0]})")
         if self.scales.shape[1] != len(self.comps):
             raise ValueError(f"scales columns ({self.scales.shape[1]}) != len(comps) ({len(self.comps)})")
         if self.G is not None:
@@ -51,11 +76,11 @@ class EditSpec:
 
     @property
     def n_embd(self) -> int:
-        return int(self.Q.shape[0])
+        return int(self.Q.shape[-2])
 
     @property
     def rank(self) -> int:
-        return int(self.Q.shape[1])
+        return int(self.Q.shape[-1])
 
     @property
     def n_layer(self) -> int:
@@ -66,10 +91,11 @@ class EditSpec:
         return int(self.scales.shape[1])
 
     def basis_for(self, layer: int, comp_idx: int) -> np.ndarray:
-        """Return float64 orthonormal basis `(n_embd, k)` for `(layer, comp_idx)` (gain-corrected if G is set)."""
+        """Return float64 orthonormal basis `(n_embd, k)` for `(layer, comp_idx)` (layer-local & gain-corrected if set)."""
+        Q_l = self.Q[layer] if self.Q.ndim == 3 else self.Q
         if self.G is None:
-            return self.Q.astype(np.float64)
-        return gain_corrected_basis(self.Q, self.G[layer, comp_idx])
+            return Q_l.astype(np.float64)
+        return gain_corrected_basis(Q_l, self.G[layer, comp_idx])
 
     def fingerprint(self) -> str:
         """Deterministic SHA-256 fingerprint of the numerical edit tensors."""
@@ -77,6 +103,8 @@ class EditSpec:
         h.update(np.ascontiguousarray(self.Q, dtype=np.float32).tobytes())
         h.update(np.ascontiguousarray(self.scales, dtype=np.float32).tobytes())
         h.update(",".join(self.comps).encode("utf-8"))
+        if self.norm_preserving:
+            h.update(b"norm_preserving=1")
         if self.G is not None:
             h.update(np.ascontiguousarray(self.G, dtype=np.float32).tobytes())
         return h.hexdigest()[:16]
@@ -109,6 +137,7 @@ class EditSpec:
                 "arch": self.arch,
                 "layer_lo": self.layer_lo,
                 "layer_hi": self.layer_hi,
+                "norm_preserving": self.norm_preserving,
                 "fingerprint": self.fingerprint(),
                 "metadata": self.metadata,
             }, ensure_ascii=False)),
@@ -143,6 +172,7 @@ class EditSpec:
             arch=meta.get("arch", ""),
             layer_lo=int(meta.get("layer_lo", 0)),
             layer_hi=meta.get("layer_hi"),
+            norm_preserving=bool(meta.get("norm_preserving", False)),
             metadata=meta.get("metadata", {}),
         )
 
@@ -158,6 +188,7 @@ def build_edit_spec(
     kernel_name: Optional[str] = None,
     gains_npz: Optional[str | Path] = None,
     adapters_manifest: Optional[str | Path] = None,
+    norm_preserving: bool = False,
 ) -> EditSpec:
     """Build an EditSpec from a chosen search trial, preserving exact search-time parity."""
     manifest: Dict[str, Any] = {}
@@ -183,7 +214,12 @@ def build_edit_spec(
     resolved_kernel = kernel_name or rec.get("kernel") or "triangular"
 
     basis = build_basis(dirs, resolved_spec)
-    if not basis.is_orthonormal and k > 1:
+    if basis.is_per_layer:
+        Q64 = basis.truncated_per_layer(k, n_layer=n_layer)
+        if Q64.shape[0] < n_layer:
+            pad = np.repeat(Q64[-1:], n_layer - Q64.shape[0], axis=0)
+            Q64 = np.concatenate([Q64, pad], axis=0)
+    elif not basis.is_orthonormal and k > 1:
         # Ensure columns are orthonormalized if someone picked multiple non-SVD points
         Q64, _ = np.linalg.qr(basis.truncated(k), mode="reduced")
     else:
@@ -222,6 +258,7 @@ def build_edit_spec(
         arch=manifest.get("arch") or model_cfg.arch,
         layer_lo=layer_lo,
         layer_hi=layer_hi,
+        norm_preserving=bool(norm_preserving),
         metadata={
             "search_refusals": rec.get("refusals"),
             "search_refusals_cn": rec.get("refusals_cn"),

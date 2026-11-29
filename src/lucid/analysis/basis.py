@@ -23,12 +23,13 @@ class BasisResult:
     """Orthonormal (or explicit) candidate basis built from a DirectionSet."""
 
     spec: str
-    basis: np.ndarray               # (n_embd, K) float64
+    basis: np.ndarray               # (n_embd, K) float64 global fallback / summary basis
     candidate_names: List[str]
     families: List[str]
     singular_energy: Optional[np.ndarray] = None  # fraction of energy per singular vector
     n_source_rows: int = 0
     is_orthonormal: bool = True
+    per_layer_basis: Optional[np.ndarray] = None  # optional (n_layer, n_embd, K) float64
 
     @property
     def rank(self) -> int:
@@ -38,10 +39,29 @@ class BasisResult:
     def n_embd(self) -> int:
         return int(self.basis.shape[0])
 
+    @property
+    def is_per_layer(self) -> bool:
+        return self.per_layer_basis is not None
+
+    def basis_for_layer(self, layer: int) -> np.ndarray:
+        """Return `(n_embd, K)` basis for `layer` (layer-local if available, else global)."""
+        if self.per_layer_basis is not None and 0 <= layer < self.per_layer_basis.shape[0]:
+            return self.per_layer_basis[layer]
+        return self.basis
+
     def truncated(self, k: int) -> np.ndarray:
         if k < 1 or k > self.rank:
             raise ValueError(f"Requested rank k={k} outside [1, {self.rank}]")
         return self.basis[:, :k]
+
+    def truncated_per_layer(self, k: int, n_layer: Optional[int] = None) -> np.ndarray:
+        """Return `(n_layer, n_embd, k)` if layer-local, else `(n_embd, k)`."""
+        if k < 1 or k > self.rank:
+            raise ValueError(f"Requested rank k={k} outside [1, {self.rank}]")
+        if self.per_layer_basis is None:
+            return self.basis[:, :k]
+        L = self.per_layer_basis.shape[0] if n_layer is None else min(int(n_layer), self.per_layer_basis.shape[0])
+        return self.per_layer_basis[:L, :, :k]
 
     def summary_dict(self) -> Dict[str, Any]:
         out: Dict[str, Any] = {
@@ -51,6 +71,7 @@ class BasisResult:
             "families": self.families,
             "rows": self.n_source_rows,
             "is_orthonormal": self.is_orthonormal,
+            "is_per_layer": self.is_per_layer,
         }
         if self.singular_energy is not None:
             e = self.singular_energy[:8]
@@ -60,14 +81,19 @@ class BasisResult:
 
 
 def build_basis(dirs: DirectionSet, spec: str) -> BasisResult:
-    """Construct a candidate direction matrix `(n_embd, K)` from a DirectionSet and basis spec.
+    """Construct a candidate direction matrix `(n_embd, K)` (or per-layer `(L, n_embd, K)`) from a DirectionSet.
 
-    When `spec == "auto"`, selects the layer window, stride, families, and rank automatically
-    from the separation profile and singular spectrum.
+    Supports:
+    - `local[:K[:win][:fams]]`: layer-local orthonormal subspace per layer (default window=1).
+    - `auto`: automatically selects an SVD spec from separation scores and singular spectrum.
+    - `svd:K:lo-hi[/step][:fams]`: global top-K right singular vectors.
+    - `points:36,37c,40t`: explicit per-point candidate directions.
     """
     spec = spec.strip()
     if spec.lower() == "auto":
         spec = auto_basis_spec(dirs)
+    if spec.lower() == "local" or spec.lower().startswith("local:"):
+        return _build_local_basis(dirs, spec)
     if spec.startswith("svd:"):
         return _build_svd_basis(dirs, spec)
     raw = spec[len("points:"):] if spec.startswith("points:") else spec
@@ -134,6 +160,108 @@ def auto_basis_spec(
 
     rng_str = f"{lo}-{hi}/{step}" if step > 1 else f"{lo}-{hi}"
     return f"svd:{k}:{rng_str}:{','.join(fams)}"
+
+
+def _build_local_basis(dirs: DirectionSet, spec: str) -> BasisResult:
+    """Build a layer-local orthonormal basis `(n_layer, n_embd, K)` so each layer erases only its own refusal subspace."""
+    parts = spec.split(":")
+    fams_default = [f for f in ("chat", "think", "cn") if f in dirs.directions] or [dirs.families[0]]
+
+    K: Optional[int] = None
+    win = 1
+    fams = list(fams_default)
+    if len(parts) >= 2 and parts[1].strip():
+        K = int(parts[1].strip())
+    if len(parts) >= 3 and parts[2].strip():
+        win = max(0, int(parts[2].strip()))
+    if len(parts) >= 4 and parts[3].strip():
+        fams = [f.strip() for f in parts[3].split(",") if f.strip()]
+    for f in fams:
+        if f not in dirs.directions:
+            raise KeyError(f"Family '{f}' in spec '{spec}' not in DirectionSet {dirs.families}")
+
+    n_layer = max(1, (dirs.n_points - 1) // 2)
+    n_embd = dirs.n_embd
+    if K is None:
+        K = 2 if len(fams) >= 2 else 1
+    K = max(1, min(K, n_embd))
+
+    # Build global reference SVD for sign alignment & fallback padding
+    all_rows = []
+    for f in fams:
+        arr = dirs.directions[f][1 : 2 * n_layer : 2].astype(np.float64)
+        valid = arr[np.isfinite(arr).all(axis=1)]
+        if len(valid) > 0:
+            all_rows.append(valid / np.maximum(np.linalg.norm(valid, axis=1, keepdims=True), 1e-12))
+    if not all_rows:
+        raise ValueError(f"No finite direction vectors found for local basis spec '{spec}'")
+    stacked = np.concatenate(all_rows, axis=0)
+    _, g_sv, g_vt = np.linalg.svd(stacked, full_matrices=False)
+    g_energy = (g_sv ** 2) / max(float((g_sv ** 2).sum()), 1e-30)
+
+    K = min(K, g_vt.shape[0])
+    global_Q = g_vt[:K].T.copy()  # (n_embd, K)
+
+    per_layer = np.zeros((n_layer, n_embd, K), dtype=np.float64)
+    total_rows = 0
+
+    for il in range(n_layer):
+        loc_rows = []
+        for j in range(max(0, il - win), min(n_layer, il + win + 1)):
+            dist_w = 1.0 / (1.0 + abs(j - il))
+            pt_ffn = 2 * j + 1
+            for f in fams:
+                if pt_ffn < dirs.n_points:
+                    v = dirs.directions[f][pt_ffn].astype(np.float64)
+                    if np.isfinite(v).all():
+                        nrm = float(np.linalg.norm(v))
+                        if nrm > 1e-12:
+                            sep = float(dirs.separation[f][pt_ffn]) if f in dirs.separation else 1.0
+                            sw = max(sep, 0.1) if np.isfinite(sep) else 0.1
+                            loc_rows.append((v / nrm) * (dist_w * sw))
+        total_rows += len(loc_rows)
+
+        cols: List[np.ndarray] = []
+        if loc_rows:
+            M = np.stack(loc_rows, axis=0)
+            _, _, vt = np.linalg.svd(M, full_matrices=False)
+            for c_idx in range(min(K, vt.shape[0])):
+                vec = vt[c_idx].copy()
+                if float(np.linalg.norm(vec)) > 1e-10:
+                    cols.append(vec / float(np.linalg.norm(vec)))
+
+        # Pad remaining columns with Gram-Schmidt against global_Q so every layer has exact rank K
+        for c_idx in range(K):
+            if len(cols) >= K:
+                break
+            cand = global_Q[:, c_idx].copy()
+            for existing in cols:
+                cand = cand - float(np.dot(cand, existing)) * existing
+            nrm = float(np.linalg.norm(cand))
+            if nrm > 1e-8:
+                cols.append(cand / nrm)
+
+        # Deterministic sign alignment with global reference
+        Q_l = np.stack(cols[:K], axis=1)
+        Q_l, R_l = np.linalg.qr(Q_l, mode="reduced")
+        signs = np.where(np.diag(R_l) < 0, -1.0, 1.0)
+        Q_l = Q_l * signs[None, :]
+        for c_idx in range(K):
+            if float(np.dot(Q_l[:, c_idx], global_Q[:, c_idx])) < 0:
+                Q_l[:, c_idx] = -Q_l[:, c_idx]
+        per_layer[il] = Q_l
+
+    canonical = f"local:{K}:{win}:{','.join(fams)}"
+    return BasisResult(
+        spec=canonical,
+        basis=global_Q,
+        candidate_names=[f"local{j}" for j in range(K)],
+        families=fams,
+        singular_energy=g_energy,
+        n_source_rows=total_rows,
+        is_orthonormal=True,
+        per_layer_basis=per_layer,
+    )
 
 
 def _build_svd_basis(dirs: DirectionSet, spec: str) -> BasisResult:

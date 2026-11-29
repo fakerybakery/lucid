@@ -38,7 +38,7 @@ from lucid.edit.gguf_io import (
     read_gguf_header,
 )
 from lucid.edit.rounding import diffuse_grid
-from lucid.edit.spec import EditSpec
+from lucid.edit.spec import EditSpec, project_weight_matrix
 
 DEFAULT_GGUF_KIND: Dict[str, str] = {
     "attn_output": "attn",
@@ -251,6 +251,7 @@ def codebook_requant(
     s: float,
     *,
     lam: float = 100.0,
+    norm_preserving: bool = False,
 ) -> Tuple[bytes, Tuple[float, float], Tuple[float, float]]:
     """Patch `n_mat` matrices of a codebook quant tensor via row-wise subspace error diffusion."""
     spec = CODEBOOKS[qtype]
@@ -268,7 +269,7 @@ def codebook_requant(
     code_of = np.array([int(np.flatnonzero(table == g)[0]) for g in grid], dtype=np.uint8)
 
     Qf = np.asarray(Q, dtype=np.float32)
-    target = W - s * np.einsum("dk,ekc->edc", Qf, np.einsum("dk,edc->ekc", Qf, W))
+    target = project_weight_matrix(W, Qf, s, norm_preserving=norm_preserving)
     safe = np.where(unit != 0, unit, 1.0).astype(np.float32)
 
     def _stats(Wq: np.ndarray) -> Tuple[float, float]:
@@ -353,11 +354,12 @@ def feedback_requant(
     *,
     iters: int = 8,
     tol: float = 1.6,
+    norm_preserving: bool = False,
 ) -> Tuple[bytes, Tuple[float, float], Tuple[float, float], int]:
     """Iterative subspace error-feedback requantization using libggml."""
     rows, n_per_row = W.shape
     Qf = np.asarray(Q, dtype=np.float32)
-    target = W - s * (Qf @ (Qf.T @ W))
+    target = project_weight_matrix(W, Qf, s, norm_preserving=norm_preserving)
     base = max(float(np.linalg.norm(Qf.T @ W)), 1e-30)
     scale = max(float(np.linalg.norm(W)), 1e-30)
     cur = target.copy()
@@ -458,7 +460,7 @@ def patch_gguf_shard(
                 raw = f.read(nbytes * n_mat)
             W = dequantize_gguf_tensor(raw, qtype, ne).astype(np.float64)
             Qg = Q_mat.astype(np.float64)
-            W2 = W - s * np.einsum("dk,...kc->...dc", Qg, np.einsum("dk,...dc->...kc", Qg, W))
+            W2 = project_weight_matrix(W, Qg, s, norm_preserving=edit.norm_preserving)
             if qtype == int(GGMLType.F32):
                 out_raw = np.ascontiguousarray(W2, dtype=np.float32).tobytes()
             elif qtype == int(GGMLType.F16):
@@ -484,7 +486,8 @@ def patch_gguf_shard(
                 for e0 in range(0, n_mat, ch):
                     m = min(ch, n_mat - e0)
                     raw_chunk, st_rtn, st_diff = codebook_requant(
-                        f.read(nbytes * m), qtype, m, rows, n_per_row, Q_mat, s, lam=bcfg.diffuse_lambda
+                        f.read(nbytes * m), qtype, m, rows, n_per_row, Q_mat, s,
+                        lam=bcfg.diffuse_lambda, norm_preserving=edit.norm_preserving,
                     )
                     parts.append(raw_chunk)
                     chunk_stats.append((m, st_rtn, st_diff))
@@ -508,6 +511,7 @@ def patch_gguf_shard(
                 raw_best, st0, stp, pk = feedback_requant(
                     W, qtype, nbytes, Q_mat, s, qzr,
                     iters=bcfg.gguf_feedback_iters, tol=bcfg.gguf_weight_err_tol,
+                    norm_preserving=edit.norm_preserving,
                 )
                 parts_fb.append(raw_best)
                 st0_list.append(st0)

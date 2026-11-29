@@ -117,10 +117,11 @@ def build_rank1_adapters(
             raise ValueError(f"Tensor {tname} output dim {W.shape[-2]} != basis n_embd {n_embd}")
 
         base_name = tname[: -len(".weight")] if tname.endswith(".weight") else tname
+        C_layer = basis_res.basis_for_layer(il).astype(np.float64)
         if G is not None:
-            Cl = gain_corrected_basis(C0, G[il, comp_names.index(comp.name)])
+            Cl = gain_corrected_basis(C_layer, G[il, comp_names.index(comp.name)])
         else:
-            Cl = C0
+            Cl = C_layer
 
         for ci in range(K):
             rv = Cl[:, ci].astype(np.float32)

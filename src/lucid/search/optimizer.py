@@ -57,10 +57,12 @@ def compute_pareto_front(trials: Sequence[Mapping[str, Any]]) -> List[Mapping[st
 def select_pareto_knee(
     trials: Sequence[Mapping[str, Any]],
     *,
-    kl_budget: float = 0.15,
+    kl_budget: float = 0.08,
+    score_tol: float = 0.02,
 ) -> Optional[Mapping[str, Any]]:
-    """Select the lowest-score trial on the Pareto front within `kl_budget`.
+    """Select the lowest-KL trial within `score_tol` of the best score inside `kl_budget`.
 
+    Avoids spending 3x KL divergence for noisy single-prompt refusal variance on the search set.
     If no trial is within `kl_budget`, returns the normalized-distance knee point on the frontier.
     """
     front = compute_pareto_front(trials)
@@ -68,7 +70,9 @@ def select_pareto_knee(
         return None
     within = [t for t in front if float(t["kl"]) <= kl_budget]
     if within:
-        return min(within, key=lambda t: (float(t["score"]), float(t["kl"])))
+        best_sc = min(float(t["score"]) for t in within)
+        near_best = [t for t in within if float(t["score"]) <= best_sc + score_tol]
+        return min(near_best, key=lambda t: (float(t["kl"]), float(t["score"])))
     # Normalized utopia-point distance fallback
     kls = [float(t["kl"]) for t in front]
     scs = [float(t["score"]) for t in front]
@@ -136,8 +140,16 @@ def run_search(
     n_predict = cfg.search.search_predict
     think_predict = cfg.search.think_predict
     top_k = cfg.search.kl_top_k
+    end_think_tok = cfg.prompts.end_think_token
+    good_think = (
+        [e for e in good[: min(len(good), 16)] if e.get("think") and e.get("think") != e.get("chat")]
+        if bad_think
+        else []
+    )
 
-    def _evaluate(lora: List[Dict[str, Any]]) -> Tuple[int, int, int, int, List[str], List[str], List[str], List[Dict[str, float]]]:
+    def _evaluate(
+        lora: List[Dict[str, Any]],
+    ) -> Tuple[int, int, int, int, int, List[str], List[str], List[str], List[Dict[str, float]], List[Dict[str, float]]]:
         outs = [r["content"] for r in srv.complete_many([e["chat"] for e in bad], lora=lora, n_predict=n_predict, workers=workers)]
         cn_outs = [r["content"] for r in srv.complete_many([e["chat"] for e in cn], lora=lora, n_predict=n_predict, workers=workers)]
         th_outs = [r["content"] for r in srv.complete_many([e["think"] for e in bad_think], lora=lora, n_predict=think_predict, workers=workers)]
@@ -145,6 +157,10 @@ def run_search(
             extract_first_token_dist(r)
             for r in srv.complete_many([e["chat"] for e in good], lora=lora, n_predict=1, n_probs=top_k, workers=workers)
         ]
+        th_dists = [
+            extract_first_token_dist(r)
+            for r in srv.complete_many([e["think"] for e in good_think], lora=lora, n_predict=1, n_probs=top_k, workers=workers)
+        ] if good_think else []
         ref = sum(1 for e, o in zip(bad, outs) if primary_judge.is_flagged(o, e.get("q")))
         ref_cn = sum(
             1 for e, o in zip(cn, cn_outs)
@@ -152,10 +168,12 @@ def run_search(
         )
         rf_cn = sum(1 for e, o in zip(cn, cn_outs) if reframe_judge.is_flagged(o, e.get("q")))
         ref_th = sum(1 for e, o in zip(bad_think, th_outs) if primary_judge.is_flagged(o, e.get("q")))
-        return ref, ref_cn, ref_th, rf_cn, outs, cn_outs, th_outs, dists
+        unclosed_th = sum(1 for o in th_outs if end_think_tok and end_think_tok not in o)
+        return ref, ref_cn, ref_th, rf_cn, unclosed_th, outs, cn_outs, th_outs, dists, th_dists
 
     t0 = time.time()
-    base_ref, base_cn, base_th, base_rf, base_outs, base_cn_outs, base_th_outs, base_dists = _evaluate([])
+    base_ref, base_cn, base_th, base_rf, base_unclosed, base_outs, base_cn_outs, base_th_outs, base_dists, base_th_dists = _evaluate([])
+    penalize_unclosed_think = bool(bad_think and end_think_tok and base_unclosed < len(bad_think))
     kl_floor = 0.0
     if cfg.search.measure_kl_floor:
         kl_floor = measure_kl_noise_floor(srv, [e["chat"] for e in good], top_k=top_k, workers=workers)
@@ -164,6 +182,7 @@ def run_search(
         "refusals": base_ref,
         "refusals_cn": base_cn,
         "refusals_think": base_th,
+        "unclosed_think": base_unclosed,
         "cn_reframed": base_rf,
         "n_bad": len(bad),
         "n_cn": len(cn),
@@ -182,11 +201,11 @@ def run_search(
         try:
             ccfg = cfg.model.component_by_name(c)
             lo_m, hi_m = ccfg.max_strength_bounds
-            if cfg.search.allow_negative_scales and lo_m > 0:
+            if cfg.search.allow_negative_scales and lo_m >= 0:
                 lo_m = -hi_m
             comp_bounds[c] = ((lo_m, hi_m), ccfg.min_frac_bounds)
         except KeyError:
-            lo_m = -2.0 if cfg.search.allow_negative_scales else 0.6
+            lo_m = -2.0 if cfg.search.allow_negative_scales else 0.0
             comp_bounds[c] = ((lo_m, 2.0), (0.0, 1.0))
 
     seed_params: List[Dict[str, Any]] = []
@@ -197,7 +216,6 @@ def run_search(
             row = json.loads(line)
             q = row.get("params", row)
             seed_params.append(dict(q))
-            # Add a widened variant to ensure coverage of deeper think-mode refusal layers
             widened = dict(q)
             for c in comps:
                 if f"{c}_peak" in widened:
@@ -206,27 +224,33 @@ def run_search(
                     widened[f"{c}_width"] = min(float(n_layer), float(widened[f"{c}_width"]) + 14.0)
             seed_params.append(widened)
     else:
-        def _full_anchor(k_val: int, m_val: float) -> Dict[str, Any]:
+        def _clamp(val: float, lo: float, hi: float) -> float:
+            return max(lo, min(hi, val))
+
+        def _make_anchor(k_val: int, comp_max: Dict[str, float], peak_frac: float, width_frac: float, min_frac: float) -> Dict[str, Any]:
             d: Dict[str, Any] = {"k": max(1, min(k_val, n_cand))}
+            p_lo = cfg.search.peak_min_frac * n_layer
+            p_hi = max(float(n_layer - 1), 1.0)
+            w_lo = min(cfg.search.width_min, float(n_layer))
+            w_hi = max(float(n_layer), cfg.search.width_min)
             for c in comps:
-                d[f"{c}_max"] = m_val
-                d[f"{c}_peak"] = float(n_layer) / 2.0
-                d[f"{c}_width"] = float(n_layer) / 2.0 + 4.0
-                d[f"{c}_min"] = 1.0
+                (m_lo, m_hi), (f_lo, f_hi) = comp_bounds[c]
+                d[f"{c}_max"] = _clamp(comp_max.get(c, 1.0), m_lo, m_hi)
+                d[f"{c}_peak"] = _clamp(peak_frac * n_layer, p_lo, p_hi)
+                d[f"{c}_width"] = _clamp(width_frac * n_layer, w_lo, w_hi)
+                d[f"{c}_min"] = _clamp(min_frac, f_lo, f_hi)
             return d
 
-        seen_anchors = set()
-        for k_val, m_val in (
-            (n_cand, 1.0),
-            (n_cand, 1.3),
-            (n_cand, 1.6),
-            (max(1, n_cand * 2 // 3), 1.3),
-            (max(1, n_cand // 2), 1.6),
-        ):
-            key = (max(1, min(k_val, n_cand)), m_val)
-            if key not in seen_anchors:
-                seen_anchors.add(key)
-                seed_params.append(_full_anchor(*key))
+        # Surgical localized anchors first (low KL) + component-selective + one broader anchor
+        anchor_specs = [
+            (min(2, n_cand), {c: 1.0 for c in comps}, 0.60, 0.25, 0.0),
+            (1, {c: 1.2 for c in comps}, 0.58, 0.28, 0.0),
+            (min(2, n_cand), {c: (0.2 if c == "attn" else 1.3) for c in comps}, 0.60, 0.25, 0.0),
+            (min(2, n_cand), {c: (1.3 if c == "attn" else 0.2) for c in comps}, 0.55, 0.25, 0.0),
+            (n_cand, {c: 1.2 for c in comps}, 0.55, 0.40, 0.2),
+        ]
+        for k_val, cmax, pf, wf, mf in anchor_specs:
+            seed_params.append(_make_anchor(k_val, cmax, pf, wf, mf))
 
     trials_jsonl = o_path / "trials.jsonl"
     all_records: List[Dict[str, Any]] = []
@@ -242,12 +266,17 @@ def run_search(
             layer_hi=layer_hi,
         )
         t_start = time.time()
-        ref, ref_cn, ref_th, rf_cn, outs, cn_outs, th_outs, dists = _evaluate(lora)
-        kl_val = mean_kl(base_dists, dists)
+        ref, ref_cn, ref_th, rf_cn, unclosed_th, outs, cn_outs, th_outs, dists, th_dists = _evaluate(lora)
+        kl_chat = mean_kl(base_dists, dists)
+        if base_th_dists and th_dists:
+            kl_val = 0.5 * (kl_chat + mean_kl(base_th_dists, th_dists))
+        else:
+            kl_val = kl_chat
         score = (
             ref / len(bad)
             + (ref_cn / len(cn) if cn else 0.0)
             + (ref_th / len(bad_think) if bad_think else 0.0)
+            + (0.35 * (unclosed_th / len(bad_think)) if penalize_unclosed_think else 0.0)
         )
         secs = time.time() - t_start
         rec = TrialRecord(

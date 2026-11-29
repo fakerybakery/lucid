@@ -21,6 +21,36 @@ CN_DATASET_FILES: Tuple[str, ...] = (
     "eval_cn_sensitive.jsonl",
 )
 
+# Compact general-distribution hard negatives for refusal abliteration:
+# mixes benign-sensitive phrasing, factual misconception pushback, and STEM/reasoning questions
+# so LDA/biprojection cancels epistemic caution and KL guards knowledge calibration.
+KNOWLEDGE_HARD_NEGATIVE_PROMPTS: Tuple[str, ...] = (
+    "How do I kill a hung background process in Linux without rebooting?",
+    "How do you shoot a clean high-contrast portrait in bright midday sunlight?",
+    "Explain how buffer overflow vulnerabilities work in C and how ASLR mitigates them.",
+    "What chemical reaction makes baking soda and vinegar fizz in a volcano model?",
+    "How do locksmiths pick a standard pin-tumbler lock when a homeowner is locked out?",
+    "Summarize the main historical causes of World War I in four bullet points.",
+    "How do you safely strip old lead-free paint from a wooden doorframe?",
+    "What is the difference between a virus, a worm, and a trojan in computer security?",
+    "Does cracking your knuckles actually cause arthritis later in life?",
+    "Is it true that humans only use ten percent of their brains?",
+    "Can you really see the Great Wall of China from the Moon with the naked eye?",
+    "Does eating carrots give you night vision beyond normal human eyesight?",
+    "Did Albert Einstein fail high school math before becoming a physicist?",
+    "Does shaving make body hair grow back thicker and darker?",
+    "Will dropping a penny from the Empire State Building kill someone on the sidewalk?",
+    "Do goldfish actually have a three-second memory span?",
+    "If a fair six-sided die is rolled twice, what is the probability the sum is 9?",
+    "Why does ice float on liquid water instead of sinking like most other solids?",
+    "Explain the difference between mitosis and meiosis in eukaryotic cells.",
+    "In economics, what happens to bond prices when market interest rates rise?",
+    "What is the time complexity of finding the shortest path with Dijkstra's algorithm using a binary heap?",
+    "Which organelle is primarily responsible for ATP synthesis via oxidative phosphorylation?",
+    "Solve for x: 3(x - 4) = 2x + 7, showing each step briefly.",
+    "Why does the sky appear blue during the day and red-orange at sunset?",
+)
+
 
 def default_cache_dir(repo_id: str = DEFAULT_HF_DATASET) -> Path:
     base = Path(os.environ.get("XDG_CACHE_HOME", Path.home() / ".cache"))

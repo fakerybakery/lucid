@@ -35,11 +35,13 @@ class HFTorchInferenceClient:
         special_tokens: bool = False,
         batch_size: int = 0,
         max_batch_size: int = 32,
+        norm_preserving: bool = False,
     ) -> None:
         import torch
 
         self._torch = torch
         self.special_tokens = special_tokens
+        self.norm_preserving = bool(norm_preserving)
         self.model, self.tokenizer = load_hf_model_and_tokenizer(
             model_path,
             device_map=device_map,
@@ -123,7 +125,8 @@ class HFTorchInferenceClient:
 
         for (il, cname) in sorted(self._module_map):
             g = gains_by_slot.get((il, cname))
-            P = gain_corrected_basis(C0, g).astype(np.float32)
+            C_layer = basis_res.basis_for_layer(il).astype(np.float64)
+            P = gain_corrected_basis(C_layer, g).astype(np.float32)
             mods = self._module_map[(il, cname)]
             dev = next(mods[0].parameters()).device
             self._basis_tensors[(il, cname)] = torch.tensor(P, dtype=torch.float32, device=dev)
@@ -157,6 +160,10 @@ class HFTorchInferenceClient:
             P_sub = P[:, idx]
             proj = self._torch.matmul(tensor, P_sub) * s_vec
             edited = tensor - self._torch.matmul(proj, P_sub.T)
+            if self.norm_preserving:
+                n0 = tensor.norm(dim=-1, keepdim=True)
+                n1 = edited.norm(dim=-1, keepdim=True).clamp_min(1e-6)
+                edited = edited * (n0 / n1).clamp(1.0, 1.5)
             if isinstance(out, tuple):
                 return (edited,) + out[1:]
             return edited

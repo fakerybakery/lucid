@@ -975,7 +975,7 @@ class InspectionReport:
             ue8m0_scales=self.ue8m0_scales,
         )
         cfg = ProjectConfig(model=model, prompts=prompts)
-        cfg.directions.basis_spec = "auto"
+        cfg.directions.basis_spec = "local"
         return cfg
 
 

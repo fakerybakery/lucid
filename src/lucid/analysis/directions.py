@@ -106,6 +106,65 @@ def extract_whitened(
     return _safe_unit(d), mb, mg
 
 
+@EXTRACTORS.register("lda")
+def extract_lda(
+    pos: np.ndarray,
+    neg: np.ndarray,
+    biproject: bool = True,
+    opts: Optional[Dict[str, Any]] = None,
+) -> Tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """OAS-shrunk covariance-whitened LDA direction: ((1-rho) Sigma_good + rho*mu*I)^(-1) (mu_bad - mu_good).
+
+    Uses Oracle Approximating Shrinkage (Chen et al. 2010) and the exact Woodbury identity in
+    O(N_good^2 * d) per layer: suppresses true high-variance benign/knowledge directions while
+    automatically shrinking toward diff-of-means when sample covariance is noisy/isotropic.
+    """
+    min_shrink = float((opts or {}).get("lda_shrinkage", 0.1))
+    p64 = pos.astype(np.float64)
+    n64 = neg.astype(np.float64)
+    mb = p64.mean(axis=0)
+    mg = n64.mean(axis=0)
+    diff = mb - mg
+    n_neg, n_points, n_embd = n64.shape
+    dirs = np.full((n_points, n_embd), np.nan, dtype=np.float64)
+
+    for pt in range(n_points):
+        delta = diff[pt]
+        if not np.isfinite(delta).all() or np.linalg.norm(delta) < 1e-12:
+            continue
+        Xg = n64[:, pt, :] - mg[pt]
+        if n_neg < 2 or not np.isfinite(Xg).all():
+            dirs[pt] = delta
+            continue
+        A = Xg / np.sqrt(float(n_neg))  # (N_g, d), Sigma_g = A^T A
+        gram = A @ A.T  # (N_g, N_g), shares nonzero eigenvalues with Sigma_g
+        tr_s = float(np.trace(gram))
+        tr_s2 = float(np.sum(gram * gram))
+        avg_var = tr_s / max(float(n_embd), 1.0)
+        denom = (n_neg + 1.0 - 2.0 / n_embd) * (tr_s2 - (tr_s * tr_s) / n_embd)
+        if denom <= 1e-18 or avg_var <= 1e-18:
+            dirs[pt] = delta
+            continue
+        numer = (1.0 - 2.0 / n_embd) * tr_s2 + tr_s * tr_s
+        rho = max(min_shrink, min(0.995, numer / denom))
+        # Solve ((1 - rho) A^T A + rho * avg_var * I) v = delta  <=>  (A^T A + lam I) v = delta / (1 - rho)
+        lam = max((rho / max(1.0 - rho, 1e-6)) * avg_var, 1e-8)
+        gram.flat[:: n_neg + 1] += lam
+        rhs = A @ delta
+        try:
+            z = np.linalg.solve(gram, rhs)
+            v = (delta - A.T @ z) / lam
+        except np.linalg.LinAlgError:
+            v = delta
+        if float(np.dot(v, delta)) < 0:
+            v = delta
+        dirs[pt] = v
+
+    if biproject:
+        dirs = _biproject(dirs, mg)
+    return _safe_unit(dirs), mb, mg
+
+
 @EXTRACTORS.register("pca")
 def extract_pca(
     pos: np.ndarray,

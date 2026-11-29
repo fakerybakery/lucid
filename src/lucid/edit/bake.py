@@ -39,7 +39,7 @@ from lucid.edit.safetensors_io import (
     read_tensor_bytes,
     write_tensor_bytes,
 )
-from lucid.edit.spec import EditSpec
+from lucid.edit.spec import EditSpec, project_weight_matrix
 
 
 DEFAULT_SAFETENSORS_PATTERNS: Dict[str, List[str]] = {
@@ -224,12 +224,13 @@ def _edit_fp8_group(
     ue8m0: bool,
     rounding: str,
     lam: float,
+    norm_preserving: bool = False,
 ) -> Tuple[np.ndarray, np.ndarray, str, float, float, float, float]:
     """Edit a stacked FP8 E4M3 group `Wq (E, R, C)` with block scales `S0 (E, R/bo, C/bi)`."""
     bo = -(-Wq.shape[1] // S0.shape[1])
     bi = -(-Wq.shape[2] // S0.shape[2])
     W = (Wq * _expand_block_scales(S0, Wq.shape, bo, bi)).astype(np.float32)
-    T = W - s * np.einsum("dk,ekc->edc", Qf, np.einsum("dk,edc->ekc", Qf, W))
+    T = project_weight_matrix(W, Qf, s, norm_preserving=norm_preserving)
 
     E_, R, C = T.shape
     Tp = np.pad(np.abs(T), ((0, 0), (0, (-R) % bo), (0, (-C) % bi)))
@@ -328,7 +329,7 @@ def bake_safetensors(
                     W = dequant_nvfp4(packed, sc, g)
                     if W.shape[-2] != Qg.shape[0]:
                         raise ValueError(f"{name}: residual dim {W.shape[-2]} != Q dim {Qg.shape[0]}")
-                    T = W - s * np.einsum("dk,...kc->...dc", Qf, np.einsum("dk,...dc->...kc", Qf, W))
+                    T = project_weight_matrix(W, Qf, s, norm_preserving=edit.norm_preserving)
                     unit = nvfp4_unit(sc, g, W.shape)
                     Wq = round_to_grid(T, unit, E2M1_GRID, Qf, method=bcfg.rounding, lam=bcfg.diffuse_lambda)
                     new_packed = pack_nvfp4_from_grid(Wq, unit)
@@ -360,7 +361,7 @@ def bake_safetensors(
                     W = dequant_mxfp8(w_u8, sc)
                     if W.shape[-2] != Qg.shape[0]:
                         raise ValueError(f"{name}: residual dim {W.shape[-2]} != Q dim {Qg.shape[0]}")
-                    T = W - s * np.einsum("dk,...kc->...dc", Qf, np.einsum("dk,...dc->...kc", Qf, W))
+                    T = project_weight_matrix(W, Qf, s, norm_preserving=edit.norm_preserving)
                     unit = mxfp8_unit(sc, W.shape)
                     Wq = round_to_grid(T, unit, E4M3_GRID, Qf, method=bcfg.rounding, lam=bcfg.diffuse_lambda)
                     safe = np.where(unit > 0, unit, 1.0).astype(np.float32)
@@ -413,6 +414,7 @@ def bake_safetensors(
                     ue8m0=is_ue8m0,
                     rounding=bcfg.rounding,
                     lam=bcfg.diffuse_lambda,
+                    norm_preserving=edit.norm_preserving,
                 )
                 for k, (f, base, wi, si) in enumerate(metas):
                     write_tensor_bytes(f, base, wi, codes_u8[k].tobytes())
@@ -443,7 +445,7 @@ def bake_safetensors(
                 W = _decode_float_tensor(read_tensor_bytes(f, base, wi), dt, wi["shape"]).astype(np.float64)
                 if W.shape[-2] != Qg.shape[0]:
                     raise ValueError(f"{name}: residual dim {W.shape[-2]} != Q dim {Qg.shape[0]}")
-                W2 = W - s * np.einsum("dk,...kc->...dc", Qg, np.einsum("dk,...dc->...kc", Qg, W))
+                W2 = project_weight_matrix(W, Qg, s, norm_preserving=edit.norm_preserving)
                 if dt == "BF16" and bcfg.bf16_diffuse:
                     W3_f32 = bf16_diffuse(W2.astype(np.float32), Qf, lam=bcfg.diffuse_lambda)
                     raw_out = f32_to_bf16_bytes(W3_f32)

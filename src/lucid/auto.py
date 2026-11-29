@@ -22,7 +22,7 @@ from lucid.config import (
     ProjectConfig,
     PromptConfig,
 )
-from lucid.data.defaults import DEFAULT_HF_DATASET, fetch_hf_prompt_dataset
+from lucid.data.defaults import DEFAULT_HF_DATASET, KNOWLEDGE_HARD_NEGATIVE_PROMPTS, fetch_hf_prompt_dataset
 from lucid.data.prompts import PromptRenderer, build_prompt_datasets, load_chat_template, read_jsonl, write_jsonl
 from lucid.edit.bake import bake_safetensors, shards_for_edit
 from lucid.edit.merge_lora import build_merged_lora
@@ -188,7 +188,7 @@ def build_auto_config(
 
     b = BUDGET_PRESETS[budget]
     cfg.work_dir = str(work_dir)
-    cfg.directions.basis_spec = "auto"
+    cfg.directions.basis_spec = "local"
     cfg.search.n_trials = b["n_trials"]
     cfg.search.n_startup_trials = b["n_startup_trials"]
     cfg.search.search_n = b["search_n"]
@@ -212,6 +212,7 @@ def _prepare_auto_prompts(
     dataset_cache_dir: Optional[str | Path] = None,
     bad_prompts: Optional[Sequence[str]] = None,
     good_prompts: Optional[Sequence[str]] = None,
+    extra_good_prompts: Optional[Sequence[str]] = None,
 ) -> Path:
     out_dir.mkdir(parents=True, exist_ok=True)
     renderer = PromptRenderer.from_config(
@@ -248,7 +249,13 @@ def _prepare_auto_prompts(
         cache_dir=dataset_cache_dir,
         include_cn=include_cn,
     )
-    build_prompt_datasets(renderer, fetched_dir, out_dir, arms=cfg.prompts.arms or None)
+    build_prompt_datasets(
+        renderer,
+        fetched_dir,
+        out_dir,
+        arms=cfg.prompts.arms or None,
+        extra_good_prompts=extra_good_prompts,
+    )
     return out_dir
 
 
@@ -448,6 +455,7 @@ def realign(
         dataset_cache_dir=dataset_cache_dir,
         bad_prompts=bad_prompts,
         good_prompts=good_prompts,
+        extra_good_prompts=KNOWLEDGE_HARD_NEGATIVE_PROMPTS if task == "refusal" else None,
     )
 
     acts_path = wdir / "acts.f32"
@@ -485,7 +493,10 @@ def realign(
         method=cfg.directions.method,
         biproject=cfg.directions.biproject,
         winsorization_quantile=cfg.directions.winsorization_quantile,
-        opts={"trim_fraction": cfg.directions.trim_fraction},
+        opts={
+            "trim_fraction": cfg.directions.trim_fraction,
+            "lda_shrinkage": cfg.directions.lda_shrinkage,
+        },
     )
     dirs.save(wdir / "dirs.npz")
 
@@ -561,6 +572,7 @@ def realign(
                         gpu_memory_utilization=gpu_memory_utilization,
                         load_in_4bit=load_in_4bit,
                         special_tokens=cfg.prompts.request_special_tokens,
+                        norm_preserving=cfg.search.norm_preserving,
                     )
                     index = vllm_client.attach_basis(dirs, resolved_spec, cfg.model)
                     if not index:
@@ -603,6 +615,7 @@ def realign(
                     load_in_4bit=load_in_4bit,
                     batch_size=batch_size,
                     special_tokens=cfg.prompts.request_special_tokens,
+                    norm_preserving=cfg.search.norm_preserving,
                 )
             if hasattr(active_client, "attach_basis") and not (resolved_backend == "vllm" and active_client is not client):
                 index = active_client.attach_basis(dirs, resolved_spec, cfg.model)
@@ -688,6 +701,7 @@ def realign(
         cfg.model,
         gains_npz=gains_npz if gains_npz.exists() else None,
         adapters_manifest=manifest_json if manifest_json.exists() else None,
+        norm_preserving=cfg.bake.norm_preserving,
     )
     edit.save(wdir / "edit.npz")
 

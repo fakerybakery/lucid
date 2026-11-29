@@ -28,6 +28,23 @@ _VLLM_FUSED_EXP_PATTERNS: Tuple[str, ...] = (
 )
 
 
+def _default_vllm_max_model_len(model_path: str, cap: int = 4096) -> int:
+    """Cap vLLM max_model_len to avoid KV-cache OOM on 128K-1M context models during short search generations."""
+    try:
+        import json as _json
+        cfg_p = Path(model_path) / "config.json"
+        if cfg_p.exists():
+            raw = _json.loads(cfg_p.read_text(encoding="utf-8"))
+            tc = raw.get("text_config", raw)
+            for key in ("max_position_embeddings", "n_positions", "seq_length", "model_max_length"):
+                val = tc.get(key) or raw.get(key)
+                if isinstance(val, int) and val > 0:
+                    return min(cap, val)
+    except Exception:
+        pass
+    return cap
+
+
 def is_vllm_available() -> bool:
     """Return True when `vllm` is installed and a CUDA GPU is available."""
     try:
@@ -134,18 +151,20 @@ class LucidVLLMWorkerExtension:
 
     def lucid_attach_basis(
         self,
-        basis_list: List[List[float]],
+        basis_list: List[Any],
         layer_lo: int,
         layer_hi: int,
         comp_specs: List[Dict[str, Any]],
         use_post_norm_gains: bool,
+        norm_preserving: bool = False,
     ) -> List[Tuple[int, str]]:
         """Register forward projection hooks on matching residual-writer modules inside this worker."""
         import torch
 
         self.lucid_detach_hooks()
         model = self._lucid_get_model()
-        C0 = np.asarray(basis_list, dtype=np.float64)
+        C_arr = np.asarray(basis_list, dtype=np.float64)  # (n_embd, K) or (n_layer, n_embd, K)
+        self._lucid_norm_preserving = bool(norm_preserving)
 
         module_map = _match_vllm_writer_modules(model, comp_specs, int(layer_lo), int(layer_hi))
         gains_by_slot = _collect_post_norm_gains(model, comp_specs) if use_post_norm_gains else {}
@@ -159,7 +178,8 @@ class LucidVLLMWorkerExtension:
             il, cname = slot
             mods = module_map[slot]
             g = gains_by_slot.get(slot)
-            P = gain_corrected_basis(C0, g).astype(np.float32)
+            C_layer = C_arr[il] if (C_arr.ndim == 3 and il < C_arr.shape[0]) else (C_arr[-1] if C_arr.ndim == 3 else C_arr)
+            P = gain_corrected_basis(C_layer, g).astype(np.float32)
 
             dev = None
             for mod in mods:
@@ -201,6 +221,10 @@ class LucidVLLMWorkerExtension:
             P_sub = P[:, idx]
             proj = torch.matmul(tensor, P_sub) * s_vec
             edited = tensor - torch.matmul(proj, P_sub.T)
+            if getattr(self, "_lucid_norm_preserving", False):
+                n0 = tensor.norm(dim=-1, keepdim=True)
+                n1 = edited.norm(dim=-1, keepdim=True).clamp_min(1e-6)
+                edited = edited * (n0 / n1).clamp(1.0, 1.5)
             if is_tuple:
                 return (edited,) + out[1:]
             return edited
@@ -232,6 +256,7 @@ class VLLMInferenceClient:
         trust_remote_code: bool = False,
         special_tokens: bool = False,
         enable_prefix_caching: bool = True,
+        norm_preserving: bool = False,
         llm: Optional[Any] = None,
         tokenizer: Optional[Any] = None,
     ) -> None:
@@ -239,6 +264,7 @@ class VLLMInferenceClient:
         self.special_tokens = bool(special_tokens)
         self.max_logprobs = max(40, int(max_logprobs))
         self.enable_prefix_caching = bool(enable_prefix_caching)
+        self.norm_preserving = bool(norm_preserving)
         self._owns_llm = llm is None
 
         if llm is not None:
@@ -269,8 +295,12 @@ class VLLMInferenceClient:
                 "trust_remote_code": bool(trust_remote_code),
                 "worker_extension_cls": "lucid.search.vllm_client.LucidVLLMWorkerExtension",
             }
-            if max_model_len is not None and int(max_model_len) > 0:
-                llm_kwargs["max_model_len"] = int(max_model_len)
+            resolved_max_len = (
+                int(max_model_len)
+                if (max_model_len is not None and int(max_model_len) > 0)
+                else _default_vllm_max_model_len(self.model_path)
+            )
+            llm_kwargs["max_model_len"] = resolved_max_len
             if load_in_4bit:
                 llm_kwargs["quantization"] = "bitsandbytes"
                 llm_kwargs["load_format"] = "bitsandbytes"
@@ -324,8 +354,12 @@ class VLLMInferenceClient:
     ) -> List[Dict[str, Any]]:
         """Register zero-rewrite projection hooks on all vLLM workers and return an adapter index."""
         basis_res = build_basis(dirs, basis_spec)
-        C0 = basis_res.basis.astype(np.float64)
-        K = C0.shape[1]
+        C_payload = (
+            basis_res.per_layer_basis.astype(np.float64)
+            if basis_res.is_per_layer and basis_res.per_layer_basis is not None
+            else basis_res.basis.astype(np.float64)
+        )
+        K = basis_res.rank
 
         comp_specs = [
             {
@@ -340,7 +374,7 @@ class VLLMInferenceClient:
 
         per_worker = self.llm.collective_rpc(
             "lucid_attach_basis",
-            args=(C0.tolist(), layer_lo, layer_hi, comp_specs, bool(model_cfg.use_post_norm_gains)),
+            args=(C_payload.tolist(), layer_lo, layer_hi, comp_specs, bool(model_cfg.use_post_norm_gains), bool(self.norm_preserving)),
         )
         all_slots = sorted({(int(il), str(cname)) for slots in per_worker for il, cname in (slots or [])})
 

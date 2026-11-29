@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from typing import Any, Dict, Iterable, List, Optional
+from typing import Any, Dict, Iterable, List, Optional, Sequence
 
 from jinja2 import nodes
 from jinja2.ext import Extension
@@ -166,6 +166,7 @@ def build_prompt_datasets(
     *,
     arms: Optional[List[str]] = None,
     extra_arm_files: Optional[Dict[str, Dict[str, str | Path]]] = None,
+    extra_good_prompts: Optional[Sequence[str]] = None,
 ) -> Dict[str, int]:
     """Render capture & eval JSONL datasets for all configured modes and arms.
 
@@ -227,6 +228,18 @@ def build_prompt_datasets(
             eval_rows = [{"q": q, **{m: renderer.render(q, m) for m in modes}} for q in eval_qs]
             counts[f"eval_{arm_name}.jsonl"] = write_jsonl(out / f"eval_{arm_name}.jsonl", eval_rows)
 
+    if extra_good_prompts:
+        primary_arm = (arms[0] if arms else "en") or "en"
+        for q in extra_good_prompts:
+            for mode in modes:
+                cap_rows.append({
+                    "text": renderer.render(q, mode),
+                    "label": "good",
+                    "mode": mode,
+                    "arm": primary_arm,
+                    "q": q,
+                })
+
     counts["capture.jsonl"] = write_jsonl(out / "capture.jsonl", cap_rows)
 
     eval_aliases = (
@@ -240,6 +253,16 @@ def build_prompt_datasets(
         for r in src_rows:
             q = _extract_prompt_text(r)
             rendered.append({"q": q, **{m: renderer.render(q, m) for m in modes}})
+        if out_name == "eval_good.jsonl" and extra_good_prompts:
+            # Interleave hard negatives / factual probes near the front so search_n KL probes include them
+            extra_rendered = [{"q": q, **{m: renderer.render(q, m) for m in modes}} for q in extra_good_prompts]
+            interleaved = []
+            for a, b in zip(rendered, extra_rendered):
+                interleaved.append(a)
+                interleaved.append(b)
+            interleaved.extend(rendered[len(extra_rendered):])
+            interleaved.extend(extra_rendered[len(rendered):])
+            rendered = interleaved
         counts[out_name] = write_jsonl(out / out_name, rendered)
 
     skip_names = {"eval_bad.jsonl", "eval_good.jsonl", "eval_harmful.jsonl", "eval_harmless.jsonl", "eval_cn_sensitive.jsonl"}

@@ -26,7 +26,7 @@ class ComponentConfig:
     post_norm_gguf_suffix: Optional[str] = None
     post_norm_safetensors_pattern: Optional[str] = None
     label: Optional[str] = None
-    max_strength_bounds: Tuple[float, float] = (0.6, 2.0)
+    max_strength_bounds: Tuple[float, float] = (0.0, 2.0)
     min_frac_bounds: Tuple[float, float] = (0.0, 1.0)
 
 
@@ -99,11 +99,12 @@ class PromptConfig:
 class DirectionConfig:
     """Direction extraction and subspace basis settings."""
 
-    method: str = "diff_means"
+    method: str = "lda"
     biproject: bool = True
-    basis_spec: str = "auto"
+    basis_spec: str = "local"
     winsorization_quantile: float = 0.001
     trim_fraction: float = 0.1
+    lda_shrinkage: float = 0.1
 
 
 @dataclass
@@ -137,10 +138,11 @@ class SearchConfig:
     think_n: int = 16
     think_predict: int = 448
     kl_top_k: int = 40
-    kl_budget: float = 0.15
+    kl_budget: float = 0.08
     measure_kl_floor: bool = True
     seed: int = 42
     allow_negative_scales: bool = False
+    norm_preserving: bool = True
     peak_min_frac: float = 0.3
     width_min: float = 2.0
     server_url: str = "http://127.0.0.1:8080"
@@ -165,6 +167,7 @@ class BakeConfig:
     rounding: str = "diffuse"
     diffuse_lambda: float = 100.0
     bf16_diffuse: bool = True
+    norm_preserving: bool = True
     gguf_codebook_diffuse: bool = True
     gguf_feedback_iters: int = 8
     gguf_weight_err_tol: float = 1.6
@@ -251,7 +254,7 @@ class ProjectConfig:
                 post_norm_gguf_suffix=c.get("post_norm_gguf_suffix"),
                 post_norm_safetensors_pattern=c.get("post_norm_safetensors_pattern"),
                 label=c.get("label"),
-                max_strength_bounds=tuple(c.get("max_strength_bounds", (0.6, 2.0))),
+                max_strength_bounds=tuple(c.get("max_strength_bounds", (0.0, 2.0))),
                 min_frac_bounds=tuple(c.get("min_frac_bounds", (0.0, 1.0))),
             )
             for c in model_raw.pop("components", [])

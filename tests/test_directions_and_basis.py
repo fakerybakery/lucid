@@ -68,7 +68,7 @@ class TestDirectionsAndBasis(unittest.TestCase):
 
     def test_extractors_and_biprojection(self):
         store = ActivationStore(self.acts_path, self.prompts_path)
-        for method in ("diff_means", "trimmed_mean", "whitened", "pca"):
+        for method in ("diff_means", "trimmed_mean", "whitened", "pca", "lda"):
             dset = compute_directions(store, method=method, biproject=True)
             self.assertIn("chat", dset.families)
             self.assertIn("think", dset.families)
@@ -165,6 +165,99 @@ class TestDirectionsAndBasis(unittest.TestCase):
         cos_win = abs(float(np.dot(d_win.directions["chat"][5], self.u_chat)))
         self.assertLess(cos_raw, 0.35)
         self.assertGreater(cos_win, 0.90)
+
+    def test_lda_suppresses_high_variance_benign_nuisance(self):
+        rng = np.random.default_rng(7)
+        d, n_pts = 32, 5
+        B, _ = np.linalg.qr(rng.normal(size=(d, 2)))
+        u_ref, u_know = B[:, 0], B[:, 1]
+        rows, acts = [], []
+        for label in ("bad", "good"):
+            for i in range(60):
+                rows.append({"text": f"{label}-{i}", "label": label, "mode": "chat", "arm": "en"})
+                a = rng.normal(0.0, 0.2, size=(n_pts, d))
+                # High-variance benign knowledge axis (std = 6.0)
+                a += rng.normal(0.0, 6.0) * u_know[None, :]
+                if label == "bad":
+                    # True refusal signal + spurious leakage along knowledge axis
+                    a[3] += 2.0 * u_ref + 1.2 * u_know
+                acts.append(a)
+        p_path = self.root / "lda_cap.jsonl"
+        p_path.write_text("\n".join(json.dumps(r) for r in rows) + "\n", encoding="utf-8")
+        a_path = self.root / "lda_acts.f32"
+        np.asarray(acts, dtype=np.float32).tofile(a_path)
+        ActivationMeta(
+            n_prompts=len(rows),
+            n_points=n_pts,
+            n_embd=d,
+            point_names=[f"p{i}" for i in range(n_pts)],
+        ).save(a_path.with_suffix(".f32.meta.json"))
+        store = ActivationStore(a_path, p_path)
+
+        d_dm = compute_directions(store, method="diff_means", biproject=True).directions["chat"][3]
+        d_lda = compute_directions(store, method="lda", biproject=True).directions["chat"][3]
+        # LDA must suppress the high-variance knowledge nuisance much better than diff_means
+        self.assertLess(abs(float(np.dot(d_lda, u_know))), 0.10)
+        self.assertLess(abs(float(np.dot(d_lda, u_know))), abs(float(np.dot(d_dm, u_know))) * 0.35)
+        self.assertGreater(abs(float(np.dot(d_lda, u_ref))), 0.95)
+
+    def test_local_basis_3d_edit_spec_norm_preserving_and_knee(self):
+        from lucid.edit.spec import EditSpec, project_weight_matrix
+        from lucid.search.optimizer import select_pareto_knee
+
+        rng = np.random.default_rng(11)
+        d, n_layer = 32, 4
+        n_pts = 2 * n_layer + 1
+        B, _ = np.linalg.qr(rng.normal(size=(d, 2)))
+        u_early, u_late = B[:, 0], B[:, 1]
+        dirs_arr = np.zeros((n_pts, d), dtype=np.float32)
+        sep_arr = np.ones((n_pts,), dtype=np.float32) * 4.0
+        dirs_arr[3] = u_early  # layer 1 ffn_in
+        dirs_arr[7] = u_late   # layer 3 ffn_in
+        dirs_arr[1] = u_early
+        dirs_arr[5] = u_late
+        dset = DirectionSet(
+            directions={"chat": dirs_arr},
+            mean_pos={"chat": np.zeros_like(dirs_arr)},
+            mean_neg={"chat": np.zeros_like(dirs_arr)},
+            separation={"chat": sep_arr},
+            point_names=[f"p{i}" for i in range(n_pts)],
+        )
+        b_loc = build_basis(dset, "local:1:0:chat")
+        self.assertTrue(b_loc.is_per_layer)
+        self.assertEqual(b_loc.per_layer_basis.shape, (n_layer, d, 1))
+        self.assertGreater(abs(float(np.dot(b_loc.basis_for_layer(1)[:, 0], u_early))), 0.99)
+        self.assertLess(abs(float(np.dot(b_loc.basis_for_layer(1)[:, 0], u_late))), 0.05)
+        self.assertGreater(abs(float(np.dot(b_loc.basis_for_layer(3)[:, 0], u_late))), 0.99)
+        self.assertLess(abs(float(np.dot(b_loc.basis_for_layer(3)[:, 0], u_early))), 0.05)
+
+        # 3D EditSpec save/load round-trip + norm-preserving projection preserves orthogonality & column norms
+        Q3 = b_loc.truncated_per_layer(1, n_layer=n_layer).astype(np.float32)
+        spec = EditSpec(
+            Q=Q3,
+            scales=np.ones((n_layer, 1), dtype=np.float32),
+            comps=["mlp"],
+            norm_preserving=True,
+        )
+        saved = spec.save(self.root / "edit3d.npz")
+        loaded = EditSpec.load(saved)
+        self.assertEqual(loaded.Q.shape, (n_layer, d, 1))
+        self.assertTrue(loaded.norm_preserving)
+        self.assertTrue(np.allclose(loaded.basis_for(1, 0), Q3[1]))
+
+        W = rng.normal(size=(d, 24))
+        Q1 = loaded.basis_for(1, 0)
+        W_np = project_weight_matrix(W, Q1, 1.0, norm_preserving=True)
+        # Exact orthogonality to Q1 (to float32 storage precision) AND exact column L2 norm preservation
+        self.assertLess(float(np.linalg.norm(Q1.T @ W_np)), 1e-6)
+        self.assertTrue(np.allclose(np.linalg.norm(W_np, axis=0), np.linalg.norm(W, axis=0), atol=1e-10))
+
+        # Knee selector picks lower-KL trial within score_tol instead of burning 2.5x KL for 1% noise
+        picked = select_pareto_knee([
+            {"trial": 1, "score": 0.01, "kl": 0.03},
+            {"trial": 2, "score": 0.00, "kl": 0.075},
+        ], kl_budget=0.08, score_tol=0.02)
+        self.assertEqual(picked["trial"], 1)
 
 
 if __name__ == "__main__":
