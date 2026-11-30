@@ -27,6 +27,7 @@ const NAV: { heading: string; pages: { slug: string; title: string; to?: string 
     pages: [
       { slug: "index", title: "Overview" },
       { slug: "getting-started", title: "Getting Started" },
+      { slug: "tutorial", title: "Step-by-Step Tutorial" },
       { slug: "how-it-works", title: "How It Works" },
       { slug: "showcase", title: "Model Showcase", to: "/models" },
       { slug: "benchmarks", title: "Benchmarks", to: "/benchmarks" },
@@ -63,6 +64,7 @@ const ORDER = NAV.flatMap((s) => s.pages).filter((p) => !p.to);
 function resolveHref(href: string) {
   if (!href.startsWith("/")) return href;
   if (href === "/showcase") return "/models";
+  if (href === "/benchmarks") return "/benchmarks";
   return `/docs${href}`;
 }
 
