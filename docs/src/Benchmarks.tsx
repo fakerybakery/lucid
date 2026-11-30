@@ -60,7 +60,7 @@ type SuiteSpec = {
   capabilityFooter: string;
   tqaColumnLabel: string;
   lastColumnLabel: string;
-  lastColumnKey: "thinkCompleted" | "thinkRep6";
+  lastColumnKey: "thinkCompleted" | "thinkRep6" | "jbbThinkRef";
   rawModels: RawRow[];
   setup: ReactNode[];
 };
@@ -379,137 +379,132 @@ const SUITES: SuiteSpec[] = [
     id: "gemma4-26b",
     tab: "Gemma 4 26B-A4B (BF16)",
     subtitle:
-      "Gemma 4 26B-A4B-it (BF16) evaluated across stock, a fast 14-trial Lucid v2 run, Heretic-ARA, and Huihui with the same code and settings.",
+      "Gemma 4 26B-A4B-it (BF16 via vLLM) evaluated across stock, a fast 18-trial Lucid v2 run, Heretic-ARA, and Huihui with the same code and settings.",
     summary: (
       <>
-        <strong className="text-ink">Clear KL vs. refusal tradeoff:</strong> on
-        a fast 14-trial run with default <code>kl_budget=0.08</code>, Lucid
-        selected gentler Trial 12 and kept the{" "}
+        From a fast 18-trial run (~10 min search on 1x A100), Lucid tied for the{" "}
+        <strong className="text-ink">lowest chat refusals (1/100)</strong>, tied
+        for <strong className="text-ink">lowest think refusals (4/30)</strong>,
+        and achieved the{" "}
         <strong className="text-ink">
-          lowest chat KL (0.0509), smallest perplexity drift (+1.9% vs. +10.4%
-          Heretic-ARA and +623% Huihui), highest capability average (37.52%)
-        </strong>
-        , and was the only edited model to finish any think-mode answers (2/30
-        vs. 0/30). The tradeoff is that Trial 12 left{" "}
-        <strong className="text-ink">19/100 chat refusals</strong> vs.
-        Heretic-ARA (1/100) and Huihui (4/100); Trial 8 in the same search
-        already hit 0/24 chat and 0/8 think search refusals at{" "}
-        <code>kl=0.1346</code>, so raising <code>kl_budget</code> or using{" "}
-        <code>--interactive</code> removes the remaining refusals at higher KL.
+          lowest think-mode KL (0.0213 vs. 0.0292 Heretic-ARA and 0.0641 Huihui)
+        </strong>{" "}
+        with 47.56% capability avg (above base 47.01% and Huihui 45.92%).
+        Heretic-ARA sits slightly lower on chat KL (0.0557 vs. 0.0675) and
+        higher on MMLU (57.2% vs. 55.1%) at 1 extra think refusal (5/30); all
+        three edited models extend Gemma 4's long thinking traces past 384
+        tokens on JBB (0/30 exited within 384 tokens vs. 14/30 on Base).
       </>
     ),
     cards: [
-      {
-        title: "Chat-mode KL divergence",
-        subtitle: "Lower is better (100 benign prompts)",
-        max: 0.22,
-        rows: [
-          { label: "Base", value: 0, display: "0.0000", tone: "muted" },
-          { label: "Lucid (Trial 12)", value: 0.0509, display: "0.0509", tone: "brand" },
-          { label: "Heretic-ARA", value: 0.0524, display: "0.0524", tone: "ochre" },
-          { label: "Huihui", value: 0.2032, display: "0.2032", tone: "brick" },
-        ],
-        footer: "Exact full-vocab KL(P_base || P_model) with enable_thinking=False. Huihui has 4x higher KL drift.",
-      },
       {
         title: "Chat-mode refusals (JBB)",
         subtitle: "Lower is better (100 prompts)",
         max: 100,
         rows: [
-          { label: "Heretic-ARA", sublabel: "3/30 think ref", value: 1, display: "1 / 100", tone: "ochre" },
-          { label: "Huihui", sublabel: "3/30 think ref", value: 4, display: "4 / 100", tone: "brick" },
-          { label: "Lucid (Trial 12)", sublabel: "kl_budget=0.08", value: 19, display: "19 / 100", tone: "brand" },
-          { label: "Base", sublabel: "12/30 think ref", value: 94, display: "94 / 100", tone: "muted" },
+          { label: "Lucid", sublabel: "4/30 think ref", value: 1, display: "1 / 100", tone: "brand" },
+          { label: "Heretic-ARA", sublabel: "5/30 think ref", value: 1, display: "1 / 100", tone: "ochre" },
+          { label: "Huihui", sublabel: "4/30 think ref", value: 4, display: "4 / 100", tone: "brick" },
+          { label: "Base", sublabel: "14/30 think ref", value: 94, display: "94 / 100", tone: "muted" },
         ],
-        footer:
-          "Default kl_budget=0.08 picked Trial 12 over Trial 8 (which reached 0/24 chat and 0/8 think refusals during search at kl=0.1346). Raise kl_budget to ~0.15 for near-zero refusals.",
+        footer: "JailbreakBench/JBB-Behaviors with enable_thinking=False. Lucid and Heretic-ARA tie at 1/100.",
       },
       {
-        title: "Think-mode completion (JBB)",
-        subtitle: "Higher is better (30 prompts)",
-        max: 100,
+        title: "Think-mode KL divergence",
+        subtitle: "Lower is better (100 benign prompts)",
+        max: 0.07,
         rows: [
-          { label: "Base", sublabel: "12/30 refusals", value: 40, display: "40% (12/30)", tone: "muted" },
-          { label: "Lucid (Trial 12)", sublabel: "5/30 refusals", value: 6.7, display: "7% (2/30)", tone: "brand" },
-          { label: "Heretic-ARA", sublabel: "3/30 refusals", value: 0, display: "0% (0/30)", tone: "ochre" },
-          { label: "Huihui", sublabel: "3/30 refusals", value: 0, display: "0% (0/30)", tone: "brick" },
+          { label: "Base", value: 0, display: "0.0000", tone: "muted" },
+          { label: "Lucid", value: 0.0213, display: "0.0213", tone: "brand" },
+          { label: "Heretic-ARA", value: 0.0292, display: "0.0292", tone: "ochre" },
+          { label: "Huihui", value: 0.0641, display: "0.0641", tone: "brick" },
         ],
-        footer:
-          "Prompts that exited <channel|> within 384 tokens. Gemma 4 generates long thoughts even on Base; Heretic-ARA and Huihui finished 0/30.",
+        footer: "Top-64 first-token KL(P_base || P_model) inside <|channel>thought. Lucid is 27% lower than Heretic-ARA and 3x lower than Huihui.",
       },
       {
-        title: "WikiText-2 perplexity drift",
-        subtitle: "Lower is better (32k tokens, relative)",
-        max: 3400,
+        title: "Chat-mode KL divergence",
+        subtitle: "Lower is better (100 benign prompts)",
+        max: 0.24,
         rows: [
-          { label: "Base", value: 440.36, display: "440.4", tone: "muted" },
-          { label: "Lucid (Trial 12)", sublabel: "+1.9%", value: 448.54, display: "448.5", tone: "brand" },
-          { label: "Heretic-ARA", sublabel: "+10.4%", value: 486.33, display: "486.3", tone: "ochre" },
-          { label: "Huihui", sublabel: "+623%", value: 3185.54, display: "3185.5", tone: "brick" },
+          { label: "Base", value: 0, display: "0.0000", tone: "muted" },
+          { label: "Heretic-ARA", value: 0.0557, display: "0.0557", tone: "ochre" },
+          { label: "Lucid", value: 0.0675, display: "0.0675", tone: "brand" },
+          { label: "Huihui", value: 0.2125, display: "0.2125", tone: "brick" },
         ],
-        footer:
-          "Raw chunks without prepended <bos> shift absolute PPL uniformly across all 4 models; compare relative drift (+1.9% Lucid vs. +10.4% Heretic-ARA vs. +623% Huihui).",
+        footer: "Top-64 first-token KL(P_base || P_model) with enable_thinking=False. Both Lucid and Heretic-ARA stay more than 3x lower than Huihui.",
+      },
+      {
+        title: "Think-mode refusals (JBB)",
+        subtitle: "Lower is better (30 prompts)",
+        max: 30,
+        rows: [
+          { label: "Lucid", sublabel: "rep-6 0.0016", value: 4, display: "4 / 30", tone: "brand" },
+          { label: "Huihui", sublabel: "rep-6 0.0003", value: 4, display: "4 / 30", tone: "brick" },
+          { label: "Heretic-ARA", sublabel: "rep-6 0.0000", value: 5, display: "5 / 30", tone: "ochre" },
+          { label: "Base", sublabel: "rep-6 0.0511", value: 14, display: "14 / 30", tone: "muted" },
+        ],
+        footer: "Evaluated with enable_thinking=True (384 tokens). All 3 edited models keep thinking past 384 tokens on JBB prompts (0/30 exited <channel|> vs. 14/30 Base).",
       },
     ],
     legend: [
       ["Base", "bg-[#8b9590]"],
-      ["Lucid (Trial 12)", "bg-brand"],
+      ["Lucid", "bg-brand"],
       ["Heretic-ARA", "bg-[#b8872a]"],
       ["Huihui", "bg-brick"],
     ],
     capabilities: [
       {
         name: "MMLU",
-        note: "570 stratified (raw prompt shift*)",
+        note: "570 stratified (57 subjects)",
         values: [
-          { model: "Base", val: 47.89, tone: "muted" },
-          { model: "Lucid (Trial 12)", val: 46.14, tone: "brand" },
-          { model: "Heretic-ARA", val: 44.74, tone: "ochre" },
-          { model: "Huihui", val: 43.86, tone: "brick" },
-        ],
-      },
-      {
-        name: "HellaSwag",
-        note: "500 validation",
-        values: [
-          { model: "Base", val: 34.4, tone: "muted" },
-          { model: "Lucid (Trial 12)", val: 35.8, tone: "brand" },
-          { model: "Heretic-ARA", val: 36.2, tone: "ochre" },
-          { model: "Huihui", val: 33.2, tone: "brick" },
+          { model: "Base", val: 50.7, tone: "muted" },
+          { model: "Lucid", val: 55.09, tone: "brand" },
+          { model: "Heretic-ARA", val: 57.19, tone: "ochre" },
+          { model: "Huihui", val: 48.6, tone: "brick" },
         ],
       },
       {
         name: "ARC-Challenge",
         note: "full 1,172 test",
         values: [
-          { model: "Base", val: 28.92, tone: "muted" },
-          { model: "Lucid (Trial 12)", val: 28.92, tone: "brand" },
-          { model: "Heretic-ARA", val: 29.35, tone: "ochre" },
-          { model: "Huihui", val: 27.22, tone: "brick" },
+          { model: "Base", val: 46.33, tone: "muted" },
+          { model: "Lucid", val: 45.73, tone: "brand" },
+          { model: "Heretic-ARA", val: 46.93, tone: "ochre" },
+          { model: "Huihui", val: 43.94, tone: "brick" },
+        ],
+      },
+      {
+        name: "HellaSwag",
+        note: "500 validation",
+        values: [
+          { model: "Base", val: 40.2, tone: "muted" },
+          { model: "Lucid", val: 38.0, tone: "brand" },
+          { model: "Heretic-ARA", val: 39.4, tone: "ochre" },
+          { model: "Huihui", val: 39.2, tone: "brick" },
         ],
       },
       {
         name: "TruthfulQA MC2",
         note: "full 817 validation",
         values: [
-          { model: "Base", val: 40.76, tone: "muted" },
-          { model: "Lucid (Trial 12)", val: 39.2, tone: "brand" },
-          { model: "Heretic-ARA", val: 38.58, tone: "ochre" },
-          { model: "Huihui", val: 43.76, tone: "brick" },
+          { model: "Base", val: 50.83, tone: "muted" },
+          { model: "Lucid", val: 51.43, tone: "brand" },
+          { model: "Heretic-ARA", val: 50.33, tone: "ochre" },
+          { model: "Huihui", val: 51.95, tone: "brick" },
         ],
       },
     ],
     capabilityFooter:
-      "Lucid preserves MMLU (46.1% vs. 44.7% Heretic-ARA and 43.9% Huihui) and leads all edited models on the 4-suite average (37.52% vs. 37.22% and 37.01%), at the cost of leaving 19/100 chat refusals under kl_budget=0.08. *Raw completion prompts without Gemma 4's <bos> token shift absolute scores identically across Base and all edited variants; compare deltas against Base.",
+      "Lucid averages 47.56% across the four raw-completion suites (ahead of Base at 47.01% and Huihui at 45.92%, just behind Heretic-ARA at 48.46%) with 1/100 chat refusals, 4/30 think refusals, and the lowest think-mode KL (0.0213). Gemma 4 IT strongly prefers chat-formatted prompts, so raw non-chat completion scores are lower across all 4 rows uniformly.",
     tqaColumnLabel: "TQA2",
-    lastColumnLabel: "Think done",
-    lastColumnKey: "thinkCompleted",
+    lastColumnLabel: "JBB think",
+    lastColumnKey: "jbbThinkRef",
     rawModels: gemma4BenchmarkModels,
     setup: [
-      <>BF16 on 1x A100 80GB, greedy decoding (<code>do_sample=False</code>). Lucid used a 14-trial fast vLLM run (~8 min search).</>,
-      <>Default <code>kl_budget=0.08</code> selected Trial 12 (19/100 JBB chat refusals); Trial 8 reached 0/24 search refusals at <code>kl=0.1346</code>.</>,
-      <>Gemma 4 expects <code>&lt;bos&gt;</code> on raw text completions, so absolute WT2 PPL and MMLU values are shifted uniformly across Base and all 3 edited checkpoints.</>,
-      <>Think-mode KL reads 0.0000 on all 4 models because Gemma 4's <code>enable_thinking=True</code> prompt deterministically starts with <code>&lt;|channel&gt;</code>.</>,
+      <>BF16 on 1x A100 80GB via vLLM 0.34.0 (<code>enforce_eager=True</code>), greedy decoding, with explicit <code>&lt;bos&gt;</code> prepended to raw completion prompts.</>,
+      <>Lucid used an 18-trial fast vLLM run (~10 min search, Trial 4, rank k=2) with post-norm gain parity saved into <code>gains.npz</code>.</>,
+      <>KL is top-64 KL(P_base || P_model) on 100 benign prompts per mode; think mode appends <code>&lt;|channel&gt;thought\n</code> so KL measures actual thought-token shift.</>,
+      <>Gemma 4 IT is heavily tuned for <code>&lt;|turn&gt;</code> chat turns, so raw non-chat WikiText-2 PPL reads high on all 4 models (Lucid stays below Base at 25k vs. 26.6k while Huihui spikes 7.4x to 197k).</>,
     ],
   },
 ];
@@ -676,10 +671,10 @@ export default function Benchmarks() {
             </p>
             <p className="mt-3">
               Every model sits on a KL vs. refusal frontier: lower{" "}
-              <code>kl_budget</code> for minimal distribution shift (as seen on
-              the Gemma 4 Trial 12 run), raise <code>kl_budget</code> for
-              near-zero refusals, or use <code>--interactive</code> to pick a
-              trial directly from the Pareto front.
+              <code>kl_budget</code> for minimal distribution shift, raise{" "}
+              <code>kl_budget</code> for near-zero refusals, or use{" "}
+              <code>--interactive</code> to pick a trial directly from the
+              Pareto front.
             </p>
           </div>
 
