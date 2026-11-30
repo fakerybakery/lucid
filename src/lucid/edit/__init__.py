@@ -27,6 +27,7 @@ from lucid.edit.gguf_io import (
     write_lora_gguf,
 )
 from lucid.edit.merge_lora import MergedLoRAResult, build_merged_lora
+from lucid.edit.peft_lora import PeftLoRAResult, export_peft_lora
 from lucid.edit.patch_gguf import (
     CODEBOOKS,
     PatchShardReport,
@@ -57,6 +58,7 @@ __all__ = [
     "MergedLoRAResult",
     "PatchShardReport",
     "PatchTensorReport",
+    "PeftLoRAResult",
     "bake_safetensors",
     "bf16_bytes_to_f32",
     "bf16_diffuse",
@@ -70,6 +72,7 @@ __all__ = [
     "discover_weight_map",
     "e4m3_u8_to_f32",
     "e8m0_u8_to_f32",
+    "export_peft_lora",
     "f32_to_bf16_bytes",
     "f32_to_e4m3_u8",
     "f32_to_e8m0_u8",

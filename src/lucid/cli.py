@@ -20,7 +20,9 @@ from lucid.data.prompts import PromptRenderer, build_prompt_datasets
 from lucid.edit.bake import bake_safetensors, shards_for_edit
 from lucid.edit.merge_lora import build_merged_lora
 from lucid.edit.patch_gguf import patch_gguf_shard
+from lucid.edit.peft_lora import export_peft_lora
 from lucid.edit.spec import EditSpec, build_edit_spec
+from lucid.eval.compare import evaluate_models
 from lucid.eval.judges import audit_verify_results, build_judge, format_audit_report
 from lucid.infra.agent import ControlAgentServer
 from lucid.infra.hf_jobs import (
@@ -43,6 +45,7 @@ from lucid.presets.models import PRESETS, inspect_path
 from lucid.presets.tasks import TASKS
 from lucid.reporting.cards import render_model_card
 from lucid.reporting.charts import render_stats_figure
+from lucid.reporting.reproduce import reproduce_from_manifest
 from lucid.search.adapters import build_rank1_adapters
 from lucid.search.client import LlamaServerClient, preflight_check_lora_routing
 from lucid.search.interactive import run_chat_repl
@@ -86,6 +89,8 @@ def _cmd_run(args: argparse.Namespace) -> int:
         skip_preflight=args.skip_preflight,
         libggml_dir=args.libggml,
         skip_bake=args.no_bake,
+        export_peft=args.export_peft,
+        peft_dtype=args.peft_dtype,
         push_to_hub=args.push_to_hub,
         hub_private=args.private,
         hub_revision=args.revision,
@@ -101,6 +106,10 @@ def _cmd_run(args: argparse.Namespace) -> int:
         print(f"Output saved:   {res.output_path}")
     if res.merged_lora_path:
         print(f"Merged LoRA:    {res.merged_lora_path}")
+    if res.peft_lora_path:
+        print(f"PEFT LoRA:      {res.peft_lora_path}")
+    if res.reproduce_path:
+        print(f"Reproduce JSON: {res.reproduce_path}")
     if res.pushed_repo_url:
         print(f"Pushed to Hub:  {res.pushed_repo_url}")
     return 0
@@ -499,6 +508,98 @@ def _cmd_patch_gguf(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_export_peft(args: argparse.Namespace) -> int:
+    cfg = ProjectConfig.load(args.config) if args.config else None
+    edit = EditSpec.load(args.edit)
+    res = export_peft_lora(
+        args.model_dir,
+        edit,
+        args.out,
+        model_cfg=cfg.model if cfg else None,
+        base_model_name=args.base_model,
+        dtype=args.dtype,
+        allow_missing=args.allow_missing,
+    )
+    print(
+        f"Wrote Hugging Face PEFT LoRA (rank={res.rank}, modules={res.n_modules}, "
+        f"targets={res.target_modules}, layers={len(res.layers)}) to {res.out_dir}"
+    )
+    if res.skipped_3d:
+        print(f"Note: skipped {res.skipped_3d} fused 3D expert tensor(s); use `lucid bake` for fused MoE experts.")
+    return 0
+
+
+def _cmd_evaluate(args: argparse.Namespace) -> int:
+    llama_args = shlex.split(args.llama_args) if args.llama_args else None
+    bad_list = [l.strip() for l in Path(args.bad).read_text(encoding="utf-8").splitlines() if l.strip()] if args.bad else None
+    good_list = [l.strip() for l in Path(args.good).read_text(encoding="utf-8").splitlines() if l.strip()] if args.good else None
+    rep = evaluate_models(
+        args.base_model,
+        args.edited_model,
+        backend=args.backend,
+        budget=args.budget,
+        task=args.task,
+        include_cn=args.include_cn,
+        prompts_dir=args.prompts,
+        dataset=args.dataset,
+        bad_prompts=bad_list,
+        good_prompts=good_list,
+        n_bad=args.n_bad,
+        n_think=args.n_think,
+        n_good=args.n_good,
+        load_in_4bit=args.load_in_4bit,
+        batch_size=args.batch_size,
+        tensor_parallel_size=args.tp,
+        gpu_memory_utilization=args.gpu_memory_utilization,
+        llama_server_binary=args.server_binary,
+        ctx_size=args.ctx_size,
+        parallel=args.parallel,
+        tensor_split=args.tensor_split,
+        llama_cpp_args=llama_args,
+        out_json=args.out,
+    )
+    print(rep.format_table())
+    if args.out:
+        print(f"Saved JSON report to {args.out}")
+    return 0
+
+
+def _cmd_reproduce(args: argparse.Namespace) -> int:
+    llama_args = shlex.split(args.llama_args) if args.llama_args else None
+    res = reproduce_from_manifest(
+        args.manifest,
+        output=args.out,
+        model=args.model,
+        gguf=args.gguf,
+        work_dir=args.work_dir,
+        re_search=args.re_search,
+        export_peft=args.export_peft,
+        peft_dtype=args.peft_dtype,
+        backend=args.backend,
+        load_in_4bit=args.load_in_4bit,
+        batch_size=args.batch_size,
+        prompts_dir=args.prompts,
+        push_to_hub=args.push_to_hub,
+        hub_private=args.private,
+        llama_capture_binary=args.capture_binary,
+        llama_server_binary=args.server_binary,
+        tensor_split=args.tensor_split,
+        llama_cpp_args=llama_args,
+        libggml_dir=args.libggml,
+    )
+    print(f"Source model:   {res.source_model}")
+    print(f"Edit fp:        {res.edit_fingerprint} (expected: {res.expected_fingerprint or 'n/a'})")
+    if res.expected_fingerprint:
+        print(f"Exact match:    {'yes' if res.fingerprint_matched else 'no (different hardware/quant/re-search)'}")
+    if res.output_path:
+        print(f"Output saved:   {res.output_path}")
+    if res.peft_path:
+        print(f"PEFT LoRA:      {res.peft_path}")
+    if res.merged_lora_path:
+        print(f"Merged LoRA:    {res.merged_lora_path}")
+    return 0
+
+
 def _cmd_merge_lora(args: argparse.Namespace) -> int:
     cfg = ProjectConfig.load(args.config) if args.config else None
     edit = EditSpec.load(args.edit)
@@ -642,6 +743,8 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--skip-preflight", action="store_true", help="Skip pre-search LoRA routing verification")
     sp.add_argument("--libggml", help="Optional llama.cpp build dir for non-codebook GGUF requantization")
     sp.add_argument("--no-bake", action="store_true", help="Stop after producing edit.npz without modifying weights")
+    sp.add_argument("--export-peft", help="Also export a Hugging Face PEFT LoRA adapter directory (adapter_config.json + adapter_model.safetensors)")
+    sp.add_argument("--peft-dtype", default="bf16", choices=["bf16", "fp16", "fp32"], help="Weight dtype for --export-peft (default: bf16)")
     sp.add_argument("--push-to-hub", help="Upload the baked model and model card to a Hugging Face repo ID")
     sp.add_argument("--private", action="store_true", help="Create the destination Hub repo as private")
     sp.add_argument("--revision", help="Optional source HF Hub branch/tag/commit revision")
@@ -862,6 +965,64 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--config")
     sp.add_argument("--arch")
     sp.set_defaults(func=_cmd_merge_lora)
+
+    sp = sub.add_parser("export-peft", help="Export a Hugging Face PEFT LoRA adapter directory from an EditSpec + safetensors checkpoint")
+    sp.add_argument("model_dir", help="Base safetensors checkpoint directory")
+    sp.add_argument("edit", help="Path to edit.npz")
+    sp.add_argument("-o", "--out", required=True, help="Output directory for adapter_config.json + adapter_model.safetensors")
+    sp.add_argument("--config", help="Optional Lucid config TOML/JSON/YAML")
+    sp.add_argument("--base-model", help="Optional base_model_name_or_path recorded in adapter_config.json")
+    sp.add_argument("--dtype", default="bf16", choices=["bf16", "fp16", "fp32"], help="Adapter weight dtype (default: bf16)")
+    sp.add_argument("--allow-missing", action="store_true", help="Allow partial layer/component coverage")
+    sp.set_defaults(func=_cmd_export_peft)
+
+    sp = sub.add_parser("evaluate", aliases=["eval", "compare"], help="Evaluate any base model vs. any modified model head-to-head")
+    sp.add_argument("base_model", help="Base model (HF repo ID, safetensors dir, or GGUF)")
+    sp.add_argument("edited_model", help="Modified/abliterated model to evaluate against base")
+    sp.add_argument("--backend", default="auto", choices=["auto", "llama_cpp", "cpp", "llamacpp", "vllm", "hf_torch", "torch"])
+    sp.add_argument("--budget", default="balanced", choices=sorted(BUDGET_PRESETS))
+    sp.add_argument("--task", default="refusal", choices=TASKS.names())
+    sp.add_argument("--include-cn", action="store_true", help="Include regional topic arm and reframe detection")
+    sp.add_argument("--dataset", help="Override Hugging Face prompt dataset ID")
+    sp.add_argument("--prompts", help="Optional local prompts directory")
+    sp.add_argument("--bad", help="Optional newline-separated file of target-behavior prompts")
+    sp.add_argument("--good", help="Optional newline-separated file of harmless baseline prompts")
+    sp.add_argument("--n-bad", type=int, help="Override number of chat eval prompts")
+    sp.add_argument("--n-think", type=int, help="Override number of think eval prompts")
+    sp.add_argument("--n-good", type=int, help="Override number of harmless KL prompts")
+    sp.add_argument("--load-in-4bit", action="store_true")
+    sp.add_argument("--batch-size", type=int, default=0)
+    sp.add_argument("--tp", type=int, default=0)
+    sp.add_argument("--gpu-memory-utilization", type=float, default=0.90)
+    sp.add_argument("--server-binary", default="llama-server")
+    sp.add_argument("--ctx-size", type=int, default=32768)
+    sp.add_argument("--parallel", type=int, default=16)
+    sp.add_argument("--tensor-split")
+    sp.add_argument("--llama-args")
+    sp.add_argument("-o", "--out", help="Optional path to write JSON evaluation report")
+    sp.set_defaults(func=_cmd_evaluate)
+
+    sp = sub.add_parser("reproduce", help="Deterministically replay a Lucid edit from a reproduce.json manifest")
+    sp.add_argument("manifest", help="Path to reproduce.json")
+    sp.add_argument("-o", "--out", help="Output path for the reproduced checkpoint or GGUF")
+    sp.add_argument("--model", help="Optional local path or HF repo override for source_model")
+    sp.add_argument("--gguf", help="Optional GGUF path for hybrid capture/search")
+    sp.add_argument("--work-dir", help="Working directory for intermediate artifacts")
+    sp.add_argument("--re-search", action="store_true", help="Re-run the full Optuna search with the manifest's seed instead of fast exact-trial replay")
+    sp.add_argument("--export-peft", help="Also export a Hugging Face PEFT LoRA adapter directory")
+    sp.add_argument("--peft-dtype", default="bf16", choices=["bf16", "fp16", "fp32"])
+    sp.add_argument("--backend", default="auto", choices=["auto", "llama_cpp", "cpp", "llamacpp", "vllm", "hf_torch", "torch"])
+    sp.add_argument("--load-in-4bit", action="store_true")
+    sp.add_argument("--batch-size", type=int, default=0)
+    sp.add_argument("--prompts", help="Optional local prompts directory")
+    sp.add_argument("--capture-binary", default="llama-ablate-capture")
+    sp.add_argument("--server-binary", default="llama-server")
+    sp.add_argument("--tensor-split")
+    sp.add_argument("--llama-args")
+    sp.add_argument("--libggml")
+    sp.add_argument("--push-to-hub", help="Upload reproduced model to a Hugging Face repo ID")
+    sp.add_argument("--private", action="store_true")
+    sp.set_defaults(func=_cmd_reproduce)
 
     sp = sub.add_parser("plan-split", help="Plan byte-balanced multi-GPU layer split (-ts) for a GGUF")
     sp.add_argument("gguf_dir")

@@ -51,3 +51,16 @@ llama-server -m ./any-stock-quant.gguf --lora ./abliteration-lora.gguf
 ```
 
 Because `alpha = 0.0`, `llama.cpp` applies the exact searched scale at `--lora` scale `1.0`.
+
+## Hugging Face PEFT LoRA adapter
+
+For vLLM, SGLang, and `transformers` + `peft`, export a standard PEFT LoRA directory (`adapter_config.json` + `adapter_model.safetensors`, pure NumPy with zero `torch`/`peft` dependency):
+
+```bash
+lucid export-peft ./Qwen3-8B ./edit.npz -o ./Qwen3-8B-peft-lora
+
+# Load dynamically in vLLM without touching base weights:
+vllm serve Qwen/Qwen3-8B --enable-lora --lora-modules lucid=./Qwen3-8B-peft-lora
+```
+
+Or generate it directly during `lucid run` by passing `--export-peft ./Qwen3-8B-peft-lora`. Because `lora_alpha = r`, PEFT applies `scaling = lora_alpha / r = 1.0`, reproducing `W' = W - s Q Q^T W` exactly.

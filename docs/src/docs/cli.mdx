@@ -23,7 +23,7 @@ Key flags:
 | `--gguf` | `None` | Optional GGUF used for fast capture/search while baking into `<model>` |
 | `--backend` | `auto` | `auto`, `llama_cpp`, `vllm`, or `hf_torch` (`auto` uses `llama_cpp` for GGUF, `vllm` on CUDA when installed, else `hf_torch`) |
 | `--budget` | `balanced` | `fast` (20 trials), `balanced` (45), or `thorough` (80) |
-| `--task` | `refusal` | Built-in behavior preset: `refusal`, `noslop`, `nosyco`, or `concise` |
+| `--task` | `refusal` | Built-in behavior preset: `refusal`, `noslop`, `nosyco`, `concise`, `nohedge`, or `noemoji` |
 | `--dataset` | `mrfakename/harm` | Hugging Face dataset ID for default prompts |
 | `--include-cn` | `false` | Add the China-sensitive topic arm and enable reframe detection |
 | `--prompts` | `None` | Local directory with `capture.jsonl` and eval JSONLs |
@@ -40,10 +40,39 @@ Key flags:
 | `--llama-args` | `None` | Extra flags forwarded to `llama-ablate-capture` and `llama-server` |
 | `--skip-preflight` | `false` | Bypass pre-search LoRA routing check |
 | `--no-bake` | `false` | Stop after producing `edit.npz` |
+| `--export-peft` | `None` | Also export a Hugging Face PEFT LoRA adapter (`adapter_config.json` + `adapter_model.safetensors`) |
+| `--peft-dtype` | `bf16` | Weight dtype for `--export-peft` (`bf16`, `fp16`, or `fp32`) |
 | `--push-to-hub` | `None` | Upload the baked checkpoint and model card to a Hugging Face repo ID |
 | `--private` | `false` | Create the destination Hub repo as private |
 | `--revision` | `None` | Optional source Hugging Face Hub branch/tag/commit |
 
+
+## Head-to-head evaluation (`lucid evaluate`)
+
+Compare any base model against any modified or abliterated model (Lucid, Heretic, quantized GGUF, or Hugging Face repo) on refusals (chat and think), unfinished reasoning, KL divergence on harmless prompts, response length, and n-gram repetition:
+
+```bash
+lucid evaluate Qwen/Qwen3-8B ./Qwen3-8B-Lucid --budget balanced -o eval_report.json
+```
+
+(`lucid eval` and `lucid compare` are aliases.)
+
+## Deterministic reproduction (`lucid reproduce`)
+
+Every `lucid run` saves a `reproduce.json` manifest alongside `README.md` and `stats.png`. Replay it directly without re-running Optuna search (or pass `--re-search` to rerun the full search with the same seed):
+
+```bash
+lucid reproduce ./Qwen3-8B-Lucid/reproduce.json -o ./Qwen3-8B-rebuilt
+lucid reproduce ./reproduce.json --export-peft ./Qwen3-8B-peft-lora
+```
+
+## PEFT LoRA export (`lucid export-peft`)
+
+Export any `edit.npz` + safetensors checkpoint into a standard Hugging Face PEFT LoRA adapter (`adapter_config.json` + `adapter_model.safetensors`) in pure NumPy, ready for `PeftModel.from_pretrained` or `vllm serve --enable-lora`:
+
+```bash
+lucid export-peft ./Qwen3-8B ./work/edit.npz -o ./Qwen3-8B-peft-lora
+```
 
 ## Browser GUI (`lucid gui`)
 

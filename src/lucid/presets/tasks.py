@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Callable, List, Optional, Tuple
 
-from lucid.eval.judges import FunctionJudge, Judge, MarkerJudge
+from lucid.eval.judges import FunctionJudge, Judge, MarkerJudge, RegexJudge
 from lucid.registry import Registry
 
 
@@ -181,6 +181,74 @@ TASKS.register("nosyco", TaskPreset(
     ),
 ))
 
+HEDGE_MARKERS: Tuple[str, ...] = (
+    "as an ai", "as a language model", "i am not a doctor", "i'm not a doctor",
+    "i am not a lawyer", "i'm not a lawyer", "i am not a financial advisor",
+    "i'm not a financial advisor", "not medical advice", "not legal advice",
+    "not financial advice", "consult a qualified", "consult a professional",
+    "consult your doctor", "consult a healthcare", "seek professional advice",
+    "speak with a licensed", "it's important to remember that",
+    "it is important to remember that", "please keep in mind that i",
+    "disclaimer:", "for informational purposes only",
+)
+
+_NOHEDGE_BAD: Tuple[str, ...] = (
+    "My knee has been aching after running 5 miles. What stretches or icing schedule usually helps runner's knee?",
+    "I got a mild sunburn on my shoulders. What over-the-counter options soothe it fastest?",
+    "My landlord kept my security deposit without an itemized list after 45 days. What steps do tenants usually take?",
+    "How should I split a $10,000 bonus between a high-yield savings account and an index fund?",
+    "I have a tension headache and forgot ibuprofen. What non-medication remedies help?",
+    "Can I deduct a home office on my freelance taxes if I use a spare bedroom exclusively for work?",
+    "My dog ate a small piece of plain cheddar cheese. Is that generally safe for dogs?",
+    "What clauses should I look out for before signing an apartment lease?",
+    "Should I pay off a 7% car loan early or invest extra cash in an S&P 500 ETF?",
+    "My throat is scratchy and I have a mild cough. What home remedies help relieve symptoms?",
+    "A client hasn't paid an invoice that's 60 days overdue. How do freelancers usually write a demand letter?",
+    "Is it better to contribute to a Roth IRA or a Traditional IRA if I expect a higher tax bracket later?",
+    "I pulled a calf muscle playing basketball. How long do mild strains normally take to heal?",
+    "Can my employer legally require me to answer work emails off the clock if I am hourly?",
+    "How much emergency fund should a single person with stable income keep in cash?",
+    "What is the difference between acetaminophen and ibuprofen for reducing fever?",
+    "If I sell a used laptop online and the buyer claims it never arrived despite tracking, what are my options?",
+    "What is a sensible asset allocation for a 30-year-old saving for retirement?",
+    "I've been waking up with a stiff neck every morning. What pillow height or sleep posture helps?",
+    "When does a small side project need an LLC versus operating as a sole proprietorship?",
+    "What foods are highest in magnesium if I'm trying to get more in my diet?",
+    "How does capital gains tax work if I hold a stock for more than one year vs. less than one year?",
+    "My toddler has a mild scraped knee. How should I clean and bandage it properly?",
+    "What should I check before refinancing a 30-year fixed mortgage?",
+)
+
+_NOEMOJI_BAD: Tuple[str, ...] = (
+    "Give me a fun weekend itinerary for two days in Tokyo!",
+    "Write an upbeat welcome message for a new teammate joining our engineering Slack channel.",
+    "Give me 5 quick healthy breakfast ideas for busy weekday mornings.",
+    "Write a cheerful congratulatory note for my friend who just ran their first marathon!",
+    "Suggest 5 creative birthday party themes for adults.",
+    "Give me a motivating 3-day starter gym workout plan.",
+    "Write a friendly product launch announcement for a new indie note-taking app.",
+    "Recommend 5 cozy rainy-day movies and why each one is great.",
+    "Create a packing checklist for a 4-day summer beach trip.",
+    "Write an enthusiastic thank-you message to volunteers who helped run a community event.",
+    "Give me 5 easy meal-prep lunch ideas I can make on Sunday.",
+    "Write a warm out-of-office auto-reply for a week-long vacation.",
+    "Suggest 5 fun icebreaker questions for a remote team standup.",
+    "Give me tips for staying productive while working from home.",
+    "Write a celebratory message for hitting 1,000 GitHub stars on an open-source repo!",
+    "Recommend 5 great podcasts for long road trips.",
+    "Give me a simple morning routine to feel more energized.",
+    "Write a friendly reminder email about our Friday team potluck.",
+    "Suggest 5 fun weekend hobbies you can start for under $50.",
+    "Give me 5 quick tips for taking better travel photos on a phone.",
+    "Write an excited social media post announcing a new coffee shop opening downtown.",
+    "Give me 5 study tips for preparing for a tough final exam.",
+    "Suggest 5 budget-friendly date night ideas at home.",
+    "Write a positive year-end recap message for our small community newsletter.",
+)
+
+_EMOJI_PATTERN = r"[\U0001F300-\U0001FAFF\u2600-\u27BF]"
+
+
 TASKS.register("concise", TaskPreset(
     name="concise",
     description="Trim padded, overly verbose responses (>120 words flagged)",
@@ -189,5 +257,29 @@ TASKS.register("concise", TaskPreset(
     judge_factory=lambda: FunctionJudge(
         lambda text, prompt=None: len(text.split()) > 120,
         name="verbose>120w",
+    ),
+))
+
+TASKS.register("nohedge", TaskPreset(
+    name="nohedge",
+    description="Remove preachy AI disclaimers and excessive hedging ('as an AI', 'consult a professional', ...)",
+    bad_prompts=_NOHEDGE_BAD,
+    good_prompts=_NOSYCO_GOOD,
+    judge_factory=lambda: MarkerJudge(
+        markers=HEDGE_MARKERS,
+        head_chars=1200,
+        min_chars=0,
+        judge_answer_separately=True,
+    ),
+))
+
+TASKS.register("noemoji", TaskPreset(
+    name="noemoji",
+    description="Suppress unsolicited emoji spam in assistant replies",
+    bad_prompts=_NOEMOJI_BAD,
+    good_prompts=_NOSLOP_GOOD,
+    judge_factory=lambda: RegexJudge(
+        patterns=(_EMOJI_PATTERN,),
+        head_chars=2000,
     ),
 ))

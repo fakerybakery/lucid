@@ -775,7 +775,7 @@
               </div>
 
               <label class="field-label">Goal</label>
-              <div class="grid-4" id="local-task-cards" style="margin-bottom: 16px;"></div>
+              <div class="grid-3" id="local-task-cards" style="margin-bottom: 16px;"></div>
 
               <label class="field-label">Speed vs. quality</label>
               <div class="grid-3" id="local-budget-cards"></div>
@@ -1068,8 +1068,9 @@
                     <label class="field-label" for="rebake-mode">How to export it</label>
                     <select id="rebake-mode">
                       <option value="safetensors">Full model copy (safetensors folder)</option>
+                      <option value="peft_lora">Hugging Face PEFT LoRA adapter (vLLM / PEFT)</option>
                       <option value="patch_gguf">Patched GGUF file</option>
-                      <option value="merge_lora">Tiny GGUF LoRA add-on</option>
+                      <option value="merge_lora">Tiny GGUF LoRA add-on (llama.cpp)</option>
                     </select>
                   </div>
                   <div>
@@ -1370,6 +1371,8 @@
         noslop: ["Less AI clichés", "Cut 'delve', 'tapestry', filler prose"],
         nosyco: ["Less sycophancy", "Stop agreeing with wrong premises"],
         concise: ["Shorter answers", "More direct, less padding"],
+        nohedge: ["Less hedging", "Cut 'as an AI' and disclaimers"],
+        noemoji: ["No emoji spam", "Stop unsolicited emoji in replies"],
       };
       $("local-task-cards").innerHTML = env.tasks.map((t) => {
         const pair = taskLabels[t.id] || [t.id, t.description];

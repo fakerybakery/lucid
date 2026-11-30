@@ -644,6 +644,7 @@ def _rebake_runner_code() -> str:
         "from lucid.edit.bake import bake_safetensors, shards_for_edit\n"
         "from lucid.edit.patch_gguf import patch_gguf_shard\n"
         "from lucid.edit.merge_lora import build_merged_lora\n"
+        "from lucid.edit.peft_lora import export_peft_lora\n"
         "from lucid.auto import _copy_checkpoint_for_bake\n"
         "cfg_in = json.loads(sys.argv[1])\n"
         "wdir = Path(cfg_in['work_dir']).expanduser()\n"
@@ -685,6 +686,9 @@ def _rebake_runner_code() -> str:
         "elif mode == 'merge_lora':\n"
         "    res = build_merged_lora(model_p, edit, out_p, model_cfg=proj.model)\n"
         "    print(f'Wrote merged rank-{res.rank} LoRA ({res.n_tensors} tensors) to {res.out_path}', flush=True)\n"
+        "elif mode == 'peft_lora':\n"
+        "    res = export_peft_lora(model_p, edit, out_p, model_cfg=proj.model)\n"
+        "    print(f'Wrote HF PEFT LoRA (rank={res.rank}, {res.n_modules} modules) to {res.out_dir}', flush=True)\n"
         "else:\n"
         "    raise SystemExit(f'Unknown rebake mode: {mode}')\n"
     )

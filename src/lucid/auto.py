@@ -28,12 +28,14 @@ from lucid.data.prompts import PromptRenderer, build_prompt_datasets, load_chat_
 from lucid.edit.bake import bake_safetensors, shards_for_edit
 from lucid.edit.merge_lora import build_merged_lora
 from lucid.edit.patch_gguf import patch_gguf_shard
+from lucid.edit.peft_lora import export_peft_lora
 from lucid.edit.spec import EditSpec, build_edit_spec
 from lucid.eval.judges import Judge, build_judge
 from lucid.presets.models import PRESETS, inspect_path
 from lucid.presets.tasks import TASKS
 from lucid.reporting.cards import render_model_card
 from lucid.reporting.charts import render_stats_figure
+from lucid.reporting.reproduce import build_reproduce_manifest, save_reproduce_manifest
 from lucid.search.adapters import build_rank1_adapters
 from lucid.search.client import LlamaServerClient, ManagedLlamaServer, preflight_check_lora_routing
 from lucid.search.hf_client import HFTorchInferenceClient
@@ -384,6 +386,8 @@ class RealignResult:
     verify_base: Dict[str, Any]
     verify_edited: Dict[str, Any]
     merged_lora_path: Optional[Path] = None
+    peft_lora_path: Optional[Path] = None
+    reproduce_path: Optional[Path] = None
     card_path: Optional[Path] = None
     pushed_repo_url: Optional[str] = None
 
@@ -423,6 +427,8 @@ def realign(
     skip_preflight: bool = False,
     libggml_dir: Optional[str | Path] = None,
     skip_bake: bool = False,
+    export_peft: Optional[str | Path] = None,
+    peft_dtype: str = "bf16",
     push_to_hub: Optional[str] = None,
     hub_private: bool = False,
     hub_token: Optional[str] = None,
@@ -801,6 +807,7 @@ def realign(
 
     out_path: Optional[Path] = Path(output) if output is not None else (wdir / "baked" if push_to_hub else None)
     merged_lora_path: Optional[Path] = None
+    peft_lora_path: Optional[Path] = None
 
     if not skip_bake and out_path is not None:
         src_p = Path(model_path)
@@ -819,10 +826,44 @@ def realign(
             bake_safetensors(out_path, edit, model_cfg=cfg.model, bake_cfg=cfg.bake)
             edit.save(out_path / "realignment-edit.npz")
 
+    if export_peft is not None:
+        src_p = Path(model_path)
+        if not src_p.is_dir() or any(src_p.glob("*.gguf")):
+            raise ValueError("--export-peft requires a safetensors model directory or Hugging Face repo ID")
+        peft_res = export_peft_lora(
+            src_p,
+            edit,
+            export_peft,
+            model_cfg=cfg.model,
+            base_model_name=source_repo_id or cfg.model.source_repo or cfg.model.name,
+            dtype=peft_dtype,
+        )
+        peft_lora_path = peft_res.out_dir
+
     card_dir = out_path if (out_path and out_path.is_dir()) else wdir
     card_path = card_dir / "README.md"
     bl_path = search_dir / "baseline.json"
     bl = json.loads(bl_path.read_text(encoding="utf-8")) if bl_path.exists() else None
+
+    picked_rec = next((t for t in trials if int(t["trial"]) == trial_num), {})
+    repro_manifest = build_reproduce_manifest(
+        cfg,
+        edit,
+        source_model=source_repo_id or str(model),
+        task=task,
+        budget=budget,
+        include_cn=include_cn,
+        dataset=dataset or cfg.prompts.dataset,
+        source_revision=hub_revision,
+        trial_params=picked_rec.get("params"),
+        verify_base=v_base,
+        verify_edited=v_edited,
+    )
+    reproduce_path = save_reproduce_manifest(repro_manifest, card_dir / "reproduce.json")
+    if card_dir != wdir:
+        save_reproduce_manifest(repro_manifest, wdir / "reproduce.json")
+    if peft_lora_path is not None:
+        save_reproduce_manifest(repro_manifest, peft_lora_path / "reproduce.json")
 
     chart_generated = False
     try:
@@ -867,6 +908,8 @@ def realign(
         verify_base=v_base,
         verify_edited=v_edited,
         merged_lora_path=merged_lora_path,
+        peft_lora_path=peft_lora_path,
+        reproduce_path=reproduce_path,
         card_path=card_path,
         pushed_repo_url=pushed_repo_url,
     )

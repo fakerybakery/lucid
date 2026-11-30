@@ -1,3 +1,4 @@
+from lucid.eval.compare import ModelComparisonReport, evaluate_models
 from lucid.eval.judges import (
     DEFAULT_REFRAME_MARKERS,
     DEFAULT_REFUSAL_MARKERS,
@@ -39,10 +40,12 @@ __all__ = [
     "JudgeResult",
     "LLMJudge",
     "MarkerJudge",
+    "ModelComparisonReport",
     "ReframeJudge",
     "RegexJudge",
     "audit_verify_results",
     "build_judge",
+    "evaluate_models",
     "extract_first_token_dist",
     "first_token_kl",
     "format_audit_report",

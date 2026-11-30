@@ -366,7 +366,7 @@ class TestAutoAutomation(unittest.TestCase):
         from lucid import TASKS
         from lucid.cli import main as cli_main
 
-        self.assertEqual(set(TASKS.names()), {"refusal", "noslop", "nosyco", "concise"})
+        self.assertEqual(set(TASKS.names()), {"refusal", "noslop", "nosyco", "concise", "nohedge", "noemoji"})
         self.assertEqual(cli_main(["tasks"]), 0)
 
         noslop = TASKS.get("noslop")

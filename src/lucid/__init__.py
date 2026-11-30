@@ -44,9 +44,11 @@ from lucid.config import (
 )
 from lucid.edit import (
     EditSpec,
+    PeftLoRAResult,
     bake_safetensors,
     build_edit_spec,
     build_merged_lora,
+    export_peft_lora,
     patch_gguf_shard,
     shards_for_edit,
 )
@@ -58,10 +60,12 @@ from lucid.eval import (
     JudgeResult,
     LLMJudge,
     MarkerJudge,
+    ModelComparisonReport,
     ReframeJudge,
     RegexJudge,
     audit_verify_results,
     build_judge,
+    evaluate_models,
 )
 from lucid.gui import LucidGuiServer, serve_gui
 from lucid.infra import (
@@ -77,6 +81,13 @@ from lucid.infra import (
 )
 from lucid.pipeline import RealignmentPipeline
 from lucid.presets import PRESETS, TASKS, ArchPreset, InspectionReport, TaskPreset, inspect_path
+from lucid.reporting import (
+    ReproduceResult,
+    build_reproduce_manifest,
+    load_reproduce_manifest,
+    reproduce_from_manifest,
+    save_reproduce_manifest,
+)
 from lucid.registry import Registry
 from lucid.search import (
     KERNELS,
@@ -136,8 +147,10 @@ __all__ = [
     "ManagedLlamaServer",
     "MarkerJudge",
     "ModeConfig",
+    "ModelComparisonReport",
     "ModelConfig",
     "PRESETS",
+    "PeftLoRAResult",
     "ProjectConfig",
     "PromptConfig",
     "RealignResult",
@@ -145,6 +158,7 @@ __all__ = [
     "ReframeJudge",
     "RegexJudge",
     "Registry",
+    "ReproduceResult",
     "SearchConfig",
     "TASKS",
     "TaskPreset",
@@ -160,11 +174,14 @@ __all__ = [
     "build_judge",
     "build_merged_lora",
     "build_rank1_adapters",
+    "build_reproduce_manifest",
     "cancel_hf_job",
     "compute_directions",
     "compute_pareto_front",
     "detect_backend",
     "direction_stats_summary",
+    "evaluate_models",
+    "export_peft_lora",
     "fetch_hf_prompt_dataset",
     "format_pareto_table",
     "gain_corrected_basis",
@@ -174,16 +191,19 @@ __all__ = [
     "interactive_select_trial",
     "is_hf_repo_id",
     "is_vllm_available",
+    "load_reproduce_manifest",
     "measure_kl_noise_floor",
     "patch_gguf_shard",
     "preflight_check_lora_routing",
     "push_model_to_hub",
     "realign",
     "render_hf_uv_script",
+    "reproduce_from_manifest",
     "resolve_hf_model_snapshot",
     "run_chat_repl",
     "run_hf_job",
     "run_search",
+    "save_reproduce_manifest",
     "select_pareto_knee",
     "serve_gui",
     "shards_for_edit",
