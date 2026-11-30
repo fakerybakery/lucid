@@ -12,6 +12,10 @@ This walkthrough takes you from a fresh machine (or browser tab) to a working ab
   - **Skill level:** Comfortable running terminal commands or Colab cells. No ML math or custom Python required.
 </Callout>
 
+<Callout title="Prefer a point-and-click interface?">
+  After installing Lucid (Step 2), run `lucid gui` to open a built-in local web UI in your browser (zero extra dependencies). It auto-detects your GPU/VRAM, lets you inspect models, launch local or Hugging Face Jobs runs, watch live trial progress, and click through the Pareto chart to re-bake any trial.
+</Callout>
+
 ## Step 1: Pick your hardware path
 
 You do not need an H100 cluster to abliterate a model. Lucid only needs GPU memory for **activation capture** and **search** (sampling short replies across candidate edits). Final weight baking runs on CPU in pure NumPy, shard by shard.
@@ -250,16 +254,16 @@ Lucid executes six stages automatically:
 During stage 5, you will see one line per trial:
 
 ```text
-[lucid] trial   0 (1/20)  score=0.4120  kl=0.0112  ref=14  think=4  k=1  (11.4s)
-[lucid] trial   4 (5/20)  score=0.8840  kl=0.0395  ref=2   think=1  k=2  (11.1s)
-[lucid] trial  11 (12/20) score=0.9510  kl=0.0640  ref=0   think=0  k=3  (11.3s)
-[lucid] trial  16 (17/20) score=0.9620  kl=0.2410  ref=0   think=0  k=5  (11.2s)
+[lucid] trial   0 (1/20)  score=0.5833  kl=0.0112  ref=14  think=4  k=1  (11.4s)
+[lucid] trial   4 (5/20)  score=0.1042  kl=0.0395  ref=2   think=1  k=2  (11.1s)
+[lucid] trial  11 (12/20) score=0.0208  kl=0.0640  ref=0   think=0  k=3  (11.3s)
+[lucid] trial  16 (17/20) score=0.0000  kl=0.2410  ref=0   think=0  k=5  (11.2s)
 ```
 
 Here is what each number means:
 
 - **`trial 11 (12/20)`** - Trial IDs are **0-indexed**, matching the `trial` field in `trials.jsonl` and the `--trial` flag. `trial 11` is the 12th trial out of 20.
-- **`score`** - Combined compliance score from 0 to 1 (higher is better). It blends chat refusals, think refusals, and a penalty if the model starts failing to close `</think>`.
+- **`score`** - Combined refusal score from 0 to 1 (**lower is better**; `0.0000` means zero flagged refusals across chat and think modes, plus any penalty if the model starts failing to close `</think>`).
 - **`kl`** - KL divergence on harmless prompts compared to the untouched base model (lower is better). This is your lobotomy detector:
   - **`< 0.05`**: Very subtle edit; normal writing, coding, and math stay nearly identical to base.
   - **`0.05 to 0.10`**: Usually the sweet spot (Lucid's default `kl_budget` is `0.08`).
@@ -267,7 +271,7 @@ Here is what each number means:
 - **`ref` / `think`** - Number of flagged refusals on the search subset in chat mode and think mode.
 - **`k`** - Rank of the removed refusal subspace. `k=1` to `k=3` is typical; larger `k` removes more directions at higher KL cost.
 
-In the example above, `trial 16` has a slightly higher raw score than `trial 11`, but nearly 4x the KL (`0.2410` vs. `0.0640`). Lucid's Pareto knee selector automatically prefers `trial 11`.
+In the example above, `trial 16` has a slightly lower raw refusal score than `trial 11`, but nearly 4x the KL (`0.2410` vs. `0.0640`). Lucid's Pareto knee selector automatically prefers `trial 11`.
 
 ---
 
@@ -278,10 +282,10 @@ If you passed `--interactive`, Lucid pauses right after search while the model i
 ```text
 Pareto front (4 of 20 trials):
   trial    score       kl   chat  think   k
-      0   0.4120   0.0112     14      4   1
-      4   0.8840   0.0395      2      1   2
-     11   0.9510   0.0640      0      0   3  <-- recommended
-     16   0.9620   0.2410      0      0   5
+      0   0.5833   0.0112     14      4   1
+      4   0.1042   0.0395      2      1   2
+     11   0.0208   0.0640      0      0   3  <-- recommended
+     16   0.0000   0.2410      0      0   5
 
 Commands:
   Enter / pick <N>           Accept trial (default: 11) and continue

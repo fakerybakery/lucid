@@ -1,0 +1,177 @@
+"""Unit and HTTP integration tests for the zero-dependency Lucid web GUI."""
+
+from __future__ import annotations
+
+import json
+import tempfile
+import threading
+import unittest
+import urllib.error
+import urllib.request
+from pathlib import Path
+
+from lucid.cli import build_parser
+from lucid.gui import (
+    LucidGuiServer,
+    build_hf_job_argv,
+    build_run_argv,
+    detect_environment,
+    format_cli_preview,
+    load_pareto_summary,
+    parse_trial_line,
+)
+
+
+class TestGuiHelpers(unittest.TestCase):
+    def test_cli_parser_accepts_gui_and_ui_alias(self) -> None:
+        parser = build_parser()
+        args = parser.parse_args(["gui", "--port", "7899", "--no-browser"])
+        self.assertEqual(args.cmd, "gui")
+        self.assertEqual(args.port, 7899)
+        self.assertTrue(args.no_browser)
+
+        alias_args = parser.parse_args(["ui", "--host", "127.0.0.1"])
+        self.assertEqual(alias_args.cmd, "ui")
+        self.assertEqual(alias_args.port, 7860)
+
+    def test_build_run_argv_and_preview(self) -> None:
+        argv, work_dir, _warnings = build_run_argv(
+            {
+                "model": "Qwen/Qwen3-8B",
+                "output": "./Qwen3-8B-Lucid",
+                "budget": "fast",
+                "task": "noslop",
+                "load_in_4bit": True,
+                "include_cn": True,
+                "push_to_hub": "alice/Qwen3-8B-Lucid",
+                "private": True,
+                "batch_size": "2",
+                "gpu_memory_utilization": "0.85",
+            }
+        )
+        self.assertEqual(work_dir, "Qwen3-8B-Lucid.work")
+        cmd = format_cli_preview(argv)
+        self.assertTrue(cmd.startswith("lucid run Qwen/Qwen3-8B"))
+        self.assertIn("--budget fast", cmd)
+        self.assertIn("--task noslop", cmd)
+        self.assertIn("--load-in-4bit", cmd)
+        self.assertIn("--include-cn", cmd)
+        self.assertIn("--push-to-hub alice/Qwen3-8B-Lucid", cmd)
+        self.assertIn("--private", cmd)
+        self.assertIn("--batch-size 2", cmd)
+        self.assertIn("--gpu-memory-utilization 0.85", cmd)
+
+    def test_build_run_argv_rejects_missing_model_or_bad_inputs(self) -> None:
+        with self.assertRaises(ValueError):
+            build_run_argv({"model": ""})
+        with self.assertRaises(ValueError):
+            build_run_argv({"model": "Qwen/Qwen3-8B", "bad_file": "only_bad.txt"})
+        with self.assertRaises(ValueError):
+            build_run_argv({"model": "Qwen/Qwen3-8B", "push_to_hub": "no-slash"})
+
+    def test_build_hf_job_argv(self) -> None:
+        argv, _warns = build_hf_job_argv(
+            {
+                "source_model": "Qwen/Qwen3-8B",
+                "dest_repo": "alice/Qwen3-8B-Lucid",
+                "flavor": "l4x1",
+                "budget": "balanced",
+                "load_in_4bit": True,
+                "private": True,
+            },
+            dry_run=True,
+        )
+        cmd = format_cli_preview(argv)
+        self.assertIn("lucid hf-job run Qwen/Qwen3-8B alice/Qwen3-8B-Lucid", cmd)
+        self.assertIn("--flavor l4x1", cmd)
+        self.assertIn("--load-in-4bit", cmd)
+        self.assertIn("--private", cmd)
+        self.assertIn("--dry-run", cmd)
+
+    def test_parse_trial_line(self) -> None:
+        line = "[lucid] trial  11 (12/20)  score=0.9510  kl=0.0640  ref=0  think=0  k=3  (11.3s)"
+        rec = parse_trial_line(line)
+        assert rec is not None
+        self.assertEqual(rec["trial"], 11)
+        self.assertEqual(rec["index"], 12)
+        self.assertEqual(rec["total"], 20)
+        self.assertAlmostEqual(rec["score"], 0.9510)
+        self.assertAlmostEqual(rec["kl"], 0.0640)
+        self.assertEqual(rec["k"], 3)
+        self.assertIsNone(parse_trial_line("random log line"))
+
+    def test_detect_environment_shape(self) -> None:
+        env = detect_environment()
+        self.assertIn("hardware_summary", env)
+        self.assertIn("packages", env)
+        self.assertIn("hf_flavors", env)
+        self.assertTrue(len(env["hf_flavors"]) >= 5)
+        self.assertTrue(len(env["starter_models"]) >= 3)
+
+    def test_load_pareto_summary(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            wdir = Path(td)
+            (wdir / "search").mkdir()
+            rows = [
+                {"trial": 0, "score": 0.60, "kl": 0.01, "refusals": 14, "refusals_think": 4, "params": {"k": 1}, "secs": 10.0},
+                {"trial": 1, "score": 0.05, "kl": 0.05, "refusals": 1, "refusals_think": 0, "params": {"k": 2}, "secs": 10.5},
+                {"trial": 2, "score": 0.30, "kl": 0.07, "refusals": 6, "refusals_think": 2, "params": {"k": 3}, "secs": 11.0},
+                {"trial": 3, "score": 0.02, "kl": 0.25, "refusals": 0, "refusals_think": 0, "params": {"k": 5}, "secs": 11.2},
+            ]
+            (wdir / "search" / "trials.jsonl").write_text(
+                "\n".join(json.dumps(r) for r in rows) + "\n",
+                encoding="utf-8",
+            )
+            summary = load_pareto_summary(str(wdir), kl_budget=0.08)
+            self.assertEqual(summary["n_trials"], 4)
+            self.assertEqual(summary["recommended_trial"], 1)
+            front_ids = {t["trial"] for t in summary["trials"] if t["on_front"]}
+            self.assertEqual(front_ids, {0, 1, 3})
+
+
+class TestGuiServerHTTP(unittest.TestCase):
+    def setUp(self) -> None:
+        self.server = LucidGuiServer(host="127.0.0.1", port=0)
+        self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
+        self.thread.start()
+
+    def tearDown(self) -> None:
+        self.server.close()
+
+    def test_serves_html_env_and_enforces_token_on_post(self) -> None:
+        with urllib.request.urlopen(f"{self.server.url}/") as resp:
+            html = resp.read().decode("utf-8")
+            self.assertEqual(resp.status, 200)
+            self.assertIn(self.server.token, html)
+            self.assertIn("Lucid GUI", html)
+
+        with urllib.request.urlopen(f"{self.server.url}/api/env") as resp:
+            env = json.loads(resp.read().decode("utf-8"))
+            self.assertIn("budgets", env)
+
+        # POST without token must be rejected with 403
+        req_bad = urllib.request.Request(
+            f"{self.server.url}/api/preview",
+            data=json.dumps({"kind": "local", "model": "Qwen/Qwen3-8B"}).encode("utf-8"),
+            headers={"Content-Type": "application/json"},
+            method="POST",
+        )
+        with self.assertRaises(urllib.error.HTTPError) as ctx:
+            urllib.request.urlopen(req_bad)
+        self.assertEqual(ctx.exception.code, 403)
+
+        # POST with valid token succeeds
+        req_ok = urllib.request.Request(
+            f"{self.server.url}/api/preview",
+            data=json.dumps({"kind": "local", "model": "Qwen/Qwen3-8B", "budget": "fast"}).encode("utf-8"),
+            headers={"Content-Type": "application/json", "X-Lucid-Token": self.server.token},
+            method="POST",
+        )
+        with urllib.request.urlopen(req_ok) as resp:
+            out = json.loads(resp.read().decode("utf-8"))
+            self.assertIn("lucid run Qwen/Qwen3-8B", out["command"])
+            self.assertIn("--budget fast", out["command"])
+
+
+if __name__ == "__main__":
+    unittest.main()

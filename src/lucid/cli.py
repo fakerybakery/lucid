@@ -552,6 +552,13 @@ def _cmd_report(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_gui(args: argparse.Namespace) -> int:
+    from lucid.gui import serve_gui
+
+    serve_gui(host=args.host, port=args.port, open_browser=not args.no_browser)
+    return 0
+
+
 def _cmd_agent(args: argparse.Namespace) -> int:
     token = args.token or os.environ.get("AGENT_TOKEN")
     if not token:
@@ -872,6 +879,12 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--out-dir", required=True)
     sp.add_argument("--no-chart", action="store_true")
     sp.set_defaults(func=_cmd_report)
+
+    sp = sub.add_parser("gui", aliases=["ui"], help="Launch the local browser GUI for running Lucid")
+    sp.add_argument("--host", default="127.0.0.1", help="Bind host (default: 127.0.0.1)")
+    sp.add_argument("--port", type=int, default=7860, help="Bind port (default: 7860)")
+    sp.add_argument("--no-browser", action="store_true", help="Do not automatically open the browser")
+    sp.set_defaults(func=_cmd_gui)
 
     sp = sub.add_parser("agent", help="Run remote GPU control agent HTTP server")
     sp.add_argument("--host", default="127.0.0.1")

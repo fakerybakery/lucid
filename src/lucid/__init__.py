@@ -63,6 +63,7 @@ from lucid.eval import (
     audit_verify_results,
     build_judge,
 )
+from lucid.gui import LucidGuiServer, serve_gui
 from lucid.infra import (
     HF_JOB_FLAVORS,
     HFJobHandle,
@@ -130,6 +131,7 @@ __all__ = [
     "KERNELS",
     "LLMJudge",
     "LlamaServerClient",
+    "LucidGuiServer",
     "LucidVLLMWorkerExtension",
     "ManagedLlamaServer",
     "MarkerJudge",
@@ -183,6 +185,7 @@ __all__ = [
     "run_hf_job",
     "run_search",
     "select_pareto_knee",
+    "serve_gui",
     "shards_for_edit",
     "stream_hf_job_logs",
     "submit_hf_job",

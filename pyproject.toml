@@ -47,7 +47,7 @@ lucid = "lucid.cli:main"
 where = ["src"]
 
 [tool.setuptools.package-data]
-lucid = ["capture/cpp/*"]
+lucid = ["capture/cpp/*", "gui/*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

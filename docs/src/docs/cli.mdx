@@ -45,6 +45,16 @@ Key flags:
 | `--revision` | `None` | Optional source Hugging Face Hub branch/tag/commit |
 
 
+## Browser GUI (`lucid gui`)
+
+Launch a zero-dependency local web UI in your browser for inspecting models, running local or Hugging Face Jobs abliterations, streaming live search progress, and exploring/re-baking Pareto trials:
+
+```bash
+lucid gui [--host 127.0.0.1] [--port 7860] [--no-browser]
+```
+
+(`lucid ui` is an alias for `lucid gui`.)
+
 ## Hugging Face Jobs (`lucid hf-job`)
 
 Run full abliteration remotely on Hugging Face Jobs from a source Hub model to a destination Hub repo:
