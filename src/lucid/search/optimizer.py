@@ -59,20 +59,25 @@ def select_pareto_knee(
     *,
     kl_budget: float = 0.08,
     score_tol: float = 0.02,
+    max_score_gap: float = 0.10,
 ) -> Optional[Mapping[str, Any]]:
     """Select the lowest-KL trial within `score_tol` of the best score inside `kl_budget`.
 
     Avoids spending 3x KL divergence for noisy single-prompt refusal variance on the search set.
-    If no trial is within `kl_budget`, returns the normalized-distance knee point on the frontier.
+    If every trial inside `kl_budget` lags the frontier's best score by more than `max_score_gap`,
+    relaxes to `2 * kl_budget` and then falls back to the normalized utopia-point knee.
     """
     front = compute_pareto_front(trials)
     if not front:
         return None
-    within = [t for t in front if float(t["kl"]) <= kl_budget]
-    if within:
-        best_sc = min(float(t["score"]) for t in within)
-        near_best = [t for t in within if float(t["score"]) <= best_sc + score_tol]
-        return min(near_best, key=lambda t: (float(t["kl"]), float(t["score"])))
+    overall_best_sc = min(float(t["score"]) for t in front)
+    for budget in (kl_budget, kl_budget * 2.0):
+        within = [t for t in front if float(t["kl"]) <= budget]
+        if within:
+            best_sc = min(float(t["score"]) for t in within)
+            if best_sc <= overall_best_sc + max_score_gap:
+                near_best = [t for t in within if float(t["score"]) <= best_sc + score_tol]
+                return min(near_best, key=lambda t: (float(t["kl"]), float(t["score"])))
     # Normalized utopia-point distance fallback
     kls = [float(t["kl"]) for t in front]
     scs = [float(t["score"]) for t in front]

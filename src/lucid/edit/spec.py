@@ -177,6 +177,90 @@ class EditSpec:
         )
 
 
+def load_safetensors_post_norm_gains(
+    model_dir: str | Path,
+    model_cfg: ModelConfig,
+    *,
+    out_npz: Optional[str | Path] = None,
+) -> Optional[np.ndarray]:
+    """Load per-layer, per-component post-norm gains `(n_layer, n_comps, n_embd)` from safetensors.
+
+    Multiplies elementwise when multiple post-norms match the same `(layer, component)`
+    (e.g. Gemma 4 MoE branch norm `post_feedforward_layernorm_1/2` followed by outer
+    `post_feedforward_layernorm`), and adds `+1.0` for Gemma 2/3 zero-centered RMSNorms.
+    """
+    import re
+    from lucid.edit.dtypes import bf16_bytes_to_f32
+    from lucid.edit.safetensors_io import discover_weight_map, read_safetensors_header, read_tensor_bytes
+
+    d = Path(model_dir)
+    if not d.is_dir():
+        return None
+    norm_patterns = [
+        (ci, c.name, re.compile(c.post_norm_safetensors_pattern))
+        for ci, c in enumerate(model_cfg.components)
+        if c.post_norm_safetensors_pattern
+    ]
+    if not norm_patterns:
+        return None
+
+    _, weight_map = discover_weight_map(d, index_filename=model_cfg.index_filename)
+    arch_low = (model_cfg.arch or "").lower()
+    zero_centered = (
+        ("gemma" in arch_low and "gemma4" not in arch_low)
+        or arch_low in ("paligemma", "recurrentgemma")
+    )
+
+    n_layer = int(model_cfg.n_layer)
+    n_comps = len(model_cfg.components)
+    n_embd = int(model_cfg.n_embd)
+    G = np.ones((n_layer, n_comps, n_embd), dtype=np.float32)
+    matched_any = False
+
+    by_shard: Dict[str, List[Tuple[str, int, int]]] = {}
+    for tname, shard in weight_map.items():
+        for ci, _cname, pat in norm_patterns:
+            m = pat.match(tname)
+            if m:
+                il = int(m.group(1))
+                if 0 <= il < n_layer:
+                    by_shard.setdefault(shard, []).append((tname, il, ci))
+
+    for shard, entries in by_shard.items():
+        sp = d / shard
+        hdr, base = read_safetensors_header(sp)
+        with sp.open("rb") as f:
+            for tname, il, ci in entries:
+                info = hdr.get(tname)
+                if info is None:
+                    continue
+                raw = read_tensor_bytes(f, base, info)
+                dt = info["dtype"]
+                shp = tuple(int(s) for s in info["shape"])
+                if dt == "BF16":
+                    g = bf16_bytes_to_f32(raw, shp).ravel()
+                elif dt == "F16":
+                    g = np.frombuffer(raw, dtype=np.float16).reshape(shp).astype(np.float32).ravel()
+                elif dt == "F32":
+                    g = np.frombuffer(raw, dtype=np.float32).reshape(shp).copy().ravel()
+                else:
+                    continue
+                if g.shape[0] != n_embd:
+                    continue
+                if zero_centered:
+                    g = g + 1.0
+                G[il, ci, :] *= g
+                matched_any = True
+
+    if not matched_any:
+        return None
+    if out_npz is not None:
+        out_p = Path(out_npz)
+        out_p.parent.mkdir(parents=True, exist_ok=True)
+        np.savez(out_p, G=G, comps=np.array([c.name for c in model_cfg.components]))
+    return G
+
+
 def build_edit_spec(
     dirs: DirectionSet,
     basis_spec: str,

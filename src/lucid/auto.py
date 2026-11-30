@@ -784,6 +784,9 @@ def realign(
 
     gains_npz = adapters_dir / "gains.npz"
     manifest_json = adapters_dir / "manifest.json"
+    if cfg.model.use_post_norm_gains and not gains_npz.exists() and Path(model_path).is_dir():
+        from lucid.edit.spec import load_safetensors_post_norm_gains
+        load_safetensors_post_norm_gains(model_path, cfg.model, out_npz=gains_npz)
     edit = build_edit_spec(
         dirs,
         resolved_spec,

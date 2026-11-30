@@ -414,12 +414,12 @@ PRESETS.register("gemma4", ArchPreset(
         ),
         _std_mlp(
             post_norm_gguf=".post_ffw_norm.weight",
-            post_norm_st=_SANDWICH_FFW_NORM_ST,
+            post_norm_st=r"^(?:model\.(?:language_model\.)?|language_model\.(?:model\.)?)layers\.(\d+)\.post_feedforward_layernorm(?:_1)?\.weight$",
             label="MLP down_proj (gain-corrected)",
         ),
         _std_exp(
             post_norm_gguf=".post_ffw_norm.weight",
-            post_norm_st=_SANDWICH_FFW_NORM_ST,
+            post_norm_st=r"^(?:model\.(?:language_model\.)?|language_model\.(?:model\.)?)layers\.(\d+)\.post_feedforward_layernorm(?:_2)?\.weight$",
             label="routed experts down_proj (gain-corrected)",
         ),
     ],
@@ -428,7 +428,7 @@ PRESETS.register("gemma4", ArchPreset(
     request_special_tokens=True,
     default_modes={
         "chat": {"template_kwargs": {"enable_thinking": False}},
-        "think": {"template_kwargs": {"enable_thinking": True}},
+        "think": {"template_kwargs": {"enable_thinking": True}, "tail": "<|channel>thought\n"},
     },
 ))
 

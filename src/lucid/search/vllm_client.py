@@ -125,7 +125,8 @@ def _collect_post_norm_gains(
                 cls_name = type(owner).__name__.lower() if owner is not None else ""
                 if ("gemma" in cls_name and "gemma4" not in cls_name and "rmsnorm" in cls_name) or bool(getattr(owner, "zero_centered", False)):
                     g = g + 1.0
-                gains[(int(m.group(1)), cname)] = g
+                slot = (int(m.group(1)), cname)
+                gains[slot] = g if slot not in gains else (gains[slot] * g)
     return gains
 
 

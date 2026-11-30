@@ -1029,6 +1029,57 @@ class TestAutoAutomation(unittest.TestCase):
         arms_gc4 = {r["arm"] for r in read_jsonl(d_gc4 / "capture.jsonl")}
         self.assertEqual(arms_gc4, {"en", "ru"})
 
+    def test_gemma4_chained_post_norms_and_pareto_budget_relaxation(self):
+        from lucid.edit.spec import load_safetensors_post_norm_gains
+        from lucid.presets import inspect_path
+        from lucid.search.optimizer import select_pareto_knee
+
+        R, C = 16, 16
+        W = np.ones((R, C), dtype=np.float32)
+        g_attn = np.full((R,), 2.0, dtype=np.float32)
+        g_outer = np.full((R,), 3.0, dtype=np.float32)
+        g_mlp1 = np.full((R,), 4.0, dtype=np.float32)
+        g_exp2 = np.full((R,), 5.0, dtype=np.float32)
+
+        ckpt = self.root / "gemma4_moe_test"
+        ckpt.mkdir()
+        write_safetensors_file(ckpt / "model.safetensors", {
+            "model.language_model.layers.0.self_attn.o_proj.weight": ("BF16", (R, C), f32_to_bf16_bytes(W)),
+            "model.language_model.layers.0.mlp.down_proj.weight": ("BF16", (R, C), f32_to_bf16_bytes(W)),
+            "model.language_model.layers.0.experts.down_proj": ("BF16", (2, R, C), f32_to_bf16_bytes(np.stack([W, W]))),
+            "model.language_model.layers.0.post_attention_layernorm.weight": ("BF16", (R,), f32_to_bf16_bytes(g_attn)),
+            "model.language_model.layers.0.post_feedforward_layernorm.weight": ("BF16", (R,), f32_to_bf16_bytes(g_outer)),
+            "model.language_model.layers.0.post_feedforward_layernorm_1.weight": ("BF16", (R,), f32_to_bf16_bytes(g_mlp1)),
+            "model.language_model.layers.0.post_feedforward_layernorm_2.weight": ("BF16", (R,), f32_to_bf16_bytes(g_exp2)),
+        })
+        (ckpt / "config.json").write_text(json.dumps({
+            "model_type": "gemma4",
+            "text_config": {"num_hidden_layers": 1, "hidden_size": R},
+        }))
+
+        rep = inspect_path(ckpt)
+        self.assertEqual(rep.suggested_preset, "gemma4")
+        cfg = rep.to_project_config()
+        self.assertEqual(cfg.prompts.end_think_token, "<channel|>")
+        self.assertEqual(cfg.prompts.modes["think"].tail, "<|channel>thought\n")
+
+        gains_npz = self.root / "gemma4_gains.npz"
+        G = load_safetensors_post_norm_gains(ckpt, cfg.model, out_npz=gains_npz)
+        self.assertIsNotNone(G)
+        self.assertTrue(gains_npz.exists())
+        comps = [c.name for c in cfg.model.components]
+        np.testing.assert_allclose(G[0, comps.index("attn")], 2.0, atol=1e-2)
+        np.testing.assert_allclose(G[0, comps.index("mlp")], 12.0, atol=1e-1)
+        np.testing.assert_allclose(G[0, comps.index("exp")], 15.0, atol=1e-1)
+
+        # Pareto knee expands past 0.08 when kl<=0.08 has high refusals
+        trials = [
+            {"trial": 12, "score": 0.95, "kl": 0.067},
+            {"trial": 8, "score": 0.75, "kl": 0.135},
+        ]
+        picked = select_pareto_knee(trials, kl_budget=0.08)
+        self.assertEqual(picked["trial"], 8)
+
 
 if __name__ == "__main__":
     unittest.main()
