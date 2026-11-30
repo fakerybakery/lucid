@@ -1069,8 +1069,8 @@ class TestAutoAutomation(unittest.TestCase):
         self.assertTrue(gains_npz.exists())
         comps = [c.name for c in cfg.model.components]
         np.testing.assert_allclose(G[0, comps.index("attn")], 2.0, atol=1e-2)
-        np.testing.assert_allclose(G[0, comps.index("mlp")], 12.0, atol=1e-1)
-        np.testing.assert_allclose(G[0, comps.index("exp")], 15.0, atol=1e-1)
+        np.testing.assert_allclose(G[0, comps.index("mlp")], 3.0, atol=1e-2)
+        np.testing.assert_allclose(G[0, comps.index("exp")], 3.0, atol=1e-2)
 
         # Pareto knee expands past 0.08 when kl<=0.08 has high refusals
         trials = [

@@ -71,7 +71,8 @@ def select_pareto_knee(
     if not front:
         return None
     overall_best_sc = min(float(t["score"]) for t in front)
-    for budget in (kl_budget, kl_budget * 2.0):
+    budgets = (kl_budget, kl_budget * 2.0, min(max(kl_budget * 3.0, 0.25), 0.30))
+    for budget in budgets:
         within = [t for t in front if float(t["kl"]) <= budget]
         if within:
             best_sc = min(float(t["score"]) for t in within)
@@ -277,11 +278,12 @@ def run_search(
             kl_val = 0.5 * (kl_chat + mean_kl(base_th_dists, th_dists))
         else:
             kl_val = kl_chat
+        excess_unclosed = max(0, unclosed_th - base_unclosed)
         score = (
             ref / len(bad)
             + (ref_cn / len(cn) if cn else 0.0)
             + (ref_th / len(bad_think) if bad_think else 0.0)
-            + (0.75 * (unclosed_th / len(bad_think)) if penalize_unclosed_think else 0.0)
+            + (0.75 * (excess_unclosed / len(bad_think)) if penalize_unclosed_think else 0.0)
         )
         secs = time.time() - t_start
         rec = TrialRecord(

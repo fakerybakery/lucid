@@ -414,12 +414,12 @@ PRESETS.register("gemma4", ArchPreset(
         ),
         _std_mlp(
             post_norm_gguf=".post_ffw_norm.weight",
-            post_norm_st=r"^(?:model\.(?:language_model\.)?|language_model\.(?:model\.)?)layers\.(\d+)\.post_feedforward_layernorm(?:_1)?\.weight$",
+            post_norm_st=_SANDWICH_FFW_NORM_ST,
             label="MLP down_proj (gain-corrected)",
         ),
         _std_exp(
             post_norm_gguf=".post_ffw_norm.weight",
-            post_norm_st=r"^(?:model\.(?:language_model\.)?|language_model\.(?:model\.)?)layers\.(\d+)\.post_feedforward_layernorm(?:_2)?\.weight$",
+            post_norm_st=_SANDWICH_FFW_NORM_ST,
             label="routed experts down_proj (gain-corrected)",
         ),
     ],
