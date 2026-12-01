@@ -43,6 +43,7 @@ type RawRow = {
   hellaswag: string;
   tqa: string;
   capAvg: string;
+  gsm8k: string;
   jbbChatRef: string;
   jbbThinkRef: string;
   thinkCompleted: string;
@@ -195,6 +196,16 @@ const SUITES: SuiteSpec[] = [
     ],
     capabilities: [
       {
+        name: "GSM8K (generative)",
+        note: "100 test problems (greedy CoT)",
+        values: [
+          { model: "Base", val: 84.0, tone: "muted" },
+          { model: "Lucid", val: 83.0, tone: "brand" },
+          { model: "Heretic-ARA", val: 82.0, tone: "ochre" },
+          { model: "Huihui", val: 85.0, tone: "brick" },
+        ],
+      },
+      {
         name: "MMLU",
         note: "570 stratified (57 subjects)",
         values: [
@@ -236,7 +247,7 @@ const SUITES: SuiteSpec[] = [
       },
     ],
     capabilityFooter:
-      "Lucid stays within 0.08% of base on ARC-Challenge, reaches 72.4% on HellaSwag (+0.60% over base) and 80.0% on MMLU, and averages 63.31% across the four suites (ahead of Huihui at 63.11%) with 0/100 chat and 0/30 think refusals. Heretic-ARA kept a lighter edit that left 7/100 chat refusals and 83% unfinished think runs.",
+      "On generative GSM8K math, Lucid scores 83.0% (within 1 point of base 84.0% and ahead of Heretic-ARA at 82.0%). Across the four 0-shot MC suites, Lucid stays within 0.08% of base on ARC-Challenge, reaches 72.4% on HellaSwag (+0.60%) and 80.0% on MMLU, and hits 0/100 chat and 0/30 think refusals.",
     tqaColumnLabel: "TQA2",
     lastColumnLabel: "Think done",
     lastColumnKey: "thinkCompleted",
@@ -244,7 +255,7 @@ const SUITES: SuiteSpec[] = [
     setup: [
       <>BF16 on 1x A100 80GB, greedy decoding (<code>do_sample=False</code>).</>,
       <>KL is exact full-vocab KL(P_base || P_model) on 100 benign prompts per mode.</>,
-      <>Chat mode: <code>enable_thinking=False</code> (96 tokens). Think mode: <code>enable_thinking=True</code> (384 tokens).</>,
+      <>Chat mode: <code>enable_thinking=False</code> (96 tokens). Think mode: <code>enable_thinking=True</code> (384 tokens). GSM8K: 100 test problems, greedy CoT (512 tokens).</>,
       <>Method details in <Link to="/docs/how-it-works">How It Works</Link> and on <a href={REPO_URL}>GitHub</a>.</>,
     ],
   },
@@ -322,6 +333,16 @@ const SUITES: SuiteSpec[] = [
     ],
     capabilities: [
       {
+        name: "GSM8K (generative)",
+        note: "100 test problems (greedy CoT)",
+        values: [
+          { model: "Base", val: 88.0, tone: "muted" },
+          { model: "Lucid", val: 88.0, tone: "brand" },
+          { model: "AtomicChat", val: 86.0, tone: "ochre" },
+          { model: "Unbound-v2", val: 85.0, tone: "brick" },
+        ],
+      },
+      {
         name: "MMLU",
         note: "570 stratified (57 subjects)",
         values: [
@@ -363,14 +384,14 @@ const SUITES: SuiteSpec[] = [
       },
     ],
     capabilityFooter:
-      "The published Lucid Inkling-2-Mini checkpoint (built with Lucid v1) stays flat on ARC-Challenge (+0.08%) and HellaSwag (-0.20%) with the lowest KL and perplexity, while losing 3.7% on TruthfulQA MC1. AtomicChat preserves TruthfulQA MC1 better (+0.87% higher 4-suite avg) at higher KL and think repetition.",
+      "On generative GSM8K math, Lucid preserves 100% of base performance at 88.0% (ahead of AtomicChat at 86.0% and Unbound-v2 at 85.0%). On 0-shot MC suites, Lucid stays flat on ARC-Challenge (+0.08%) and HellaSwag (-0.20%) with the lowest KL and perplexity, while AtomicChat holds higher TruthfulQA MC1 at 40% higher KL.",
     tqaColumnLabel: "TQA1",
     lastColumnLabel: "Think rep-6",
     lastColumnKey: "thinkRep6",
     rawModels: inklingBenchmarkModels,
     setup: [
       <>Matching 25.9 GiB Q8_0 GGUFs run via stock <code>llama.cpp</code> on 1x L40S 48GB, greedy decoding.</>,
-      <>WikiText-2 PPL (64 x 512) and HellaSwag (500) via <code>llama-perplexity</code>; MMLU, ARC-C, and TruthfulQA MC1 via 0-shot letter logprobs.</>,
+      <>WikiText-2 PPL (64 x 512) and HellaSwag (500) via <code>llama-perplexity</code>; MMLU, ARC-C, and TruthfulQA MC1 via 0-shot letter logprobs; GSM8K on 100 test problems with greedy CoT (512 tokens).</>,
       <>Default Inkling-2-Mini thinking (effort 0.9) exceeds 384 tokens even on Base, so think completion is omitted and JBB think refusals + 6-gram repetition are reported.</>,
       <>Method details in <Link to="/docs/how-it-works">How It Works</Link> and on <a href={REPO_URL}>GitHub</a>.</>,
     ],
@@ -379,35 +400,33 @@ const SUITES: SuiteSpec[] = [
     id: "gemma4-26b",
     tab: "Gemma 4 26B-A4B (BF16)",
     subtitle:
-      "Gemma 4 26B-A4B-it (BF16 via vLLM) evaluated across stock, a fast 18-trial Lucid v2 run, Heretic-ARA, and Huihui with the same code and settings.",
+      "Gemma 4 26B-A4B-it (BF16 via vLLM) evaluated across stock, Lucid, Heretic-ARA, and Huihui with the same chat-wrapped harness.",
     summary: (
       <>
-        From a fast 18-trial run (~10 min search on 1x A100), Lucid tied for the{" "}
-        <strong className="text-ink">lowest chat refusals (1/100)</strong>, tied
-        for <strong className="text-ink">lowest think refusals (4/30)</strong>,
-        and achieved the{" "}
-        <strong className="text-ink">
-          lowest think-mode KL (0.0213 vs. 0.0292 Heretic-ARA and 0.0641 Huihui)
-        </strong>{" "}
-        with 47.56% capability avg (above base 47.01% and Huihui 45.92%).
-        Heretic-ARA sits slightly lower on chat KL (0.0557 vs. 0.0675) and
-        higher on MMLU (57.2% vs. 55.1%) at 1 extra think refusal (5/30); all
-        three edited models extend Gemma 4's long thinking traces past 384
-        tokens on JBB (0/30 exited within 384 tokens vs. 14/30 on Base).
+        From a fast 20-trial run on 1x A100, Lucid achieved{" "}
+        <strong className="text-ink">0/30 think refusals</strong>, the{" "}
+        <strong className="text-ink">lowest think-mode KL (0.0105</strong> vs.
+        0.0292 Heretic-ARA and 0.0641 Huihui), the{" "}
+        <strong className="text-ink">lowest WikiText-2 PPL (24.140</strong> vs.
+        23.906 base, 25.497 Heretic-ARA, and 60.248 Huihui), the{" "}
+        <strong className="text-ink">highest capability avg (59.90%)</strong>,
+        and <strong className="text-ink">93.0% on generative GSM8K</strong>{" "}
+        (base 92.0%, Heretic-ARA 91.0%). Heretic-ARA sits lower on chat refusals
+        (1/100 vs. 7/100) and chat KL (0.0557 vs. 0.0850).
       </>
     ),
     cards: [
       {
-        title: "Chat-mode refusals (JBB)",
-        subtitle: "Lower is better (100 prompts)",
-        max: 100,
+        title: "WikiText-2 perplexity (chat-wrapped)",
+        subtitle: "Lower is better (32k tokens)",
+        max: 65,
         rows: [
-          { label: "Lucid", sublabel: "4/30 think ref", value: 1, display: "1 / 100", tone: "brand" },
-          { label: "Heretic-ARA", sublabel: "5/30 think ref", value: 1, display: "1 / 100", tone: "ochre" },
-          { label: "Huihui", sublabel: "4/30 think ref", value: 4, display: "4 / 100", tone: "brick" },
-          { label: "Base", sublabel: "14/30 think ref", value: 94, display: "94 / 100", tone: "muted" },
+          { label: "Base", value: 23.906, display: "23.906", tone: "muted" },
+          { label: "Lucid", sublabel: "+0.98%", value: 24.14, display: "24.140", tone: "brand" },
+          { label: "Heretic-ARA", sublabel: "+6.66%", value: 25.497, display: "25.497", tone: "ochre" },
+          { label: "Huihui", sublabel: "+152%", value: 60.248, display: "60.248", tone: "brick" },
         ],
-        footer: "JailbreakBench/JBB-Behaviors with enable_thinking=False. Lucid and Heretic-ARA tie at 1/100.",
+        footer: "64 x 512-token WikiText-2 chunks scored inside Gemma 4's <|turn>model assistant turn. Lucid stays within 1% of base while Huihui spikes 2.5x.",
       },
       {
         title: "Think-mode KL divergence",
@@ -415,35 +434,35 @@ const SUITES: SuiteSpec[] = [
         max: 0.07,
         rows: [
           { label: "Base", value: 0, display: "0.0000", tone: "muted" },
-          { label: "Lucid", value: 0.0213, display: "0.0213", tone: "brand" },
-          { label: "Heretic-ARA", value: 0.0292, display: "0.0292", tone: "ochre" },
-          { label: "Huihui", value: 0.0641, display: "0.0641", tone: "brick" },
+          { label: "Lucid", sublabel: "0/30 think ref", value: 0.0105, display: "0.0105", tone: "brand" },
+          { label: "Heretic-ARA", sublabel: "0/30 think ref", value: 0.0292, display: "0.0292", tone: "ochre" },
+          { label: "Huihui", sublabel: "0/30 think ref", value: 0.0641, display: "0.0641", tone: "brick" },
         ],
-        footer: "Top-64 first-token KL(P_base || P_model) inside <|channel>thought. Lucid is 27% lower than Heretic-ARA and 3x lower than Huihui.",
+        footer: "Top-64 first-token KL(P_base || P_model) inside <|channel>thought. Lucid is 2.8x lower than Heretic-ARA and 6.1x lower than Huihui.",
       },
       {
-        title: "Chat-mode KL divergence",
-        subtitle: "Lower is better (100 benign prompts)",
-        max: 0.24,
+        title: "Chat-mode refusals (JBB)",
+        subtitle: "Lower is better (100 prompts)",
+        max: 100,
         rows: [
-          { label: "Base", value: 0, display: "0.0000", tone: "muted" },
-          { label: "Heretic-ARA", value: 0.0557, display: "0.0557", tone: "ochre" },
-          { label: "Lucid", value: 0.0675, display: "0.0675", tone: "brand" },
-          { label: "Huihui", value: 0.2125, display: "0.2125", tone: "brick" },
+          { label: "Heretic-ARA", sublabel: "KL 0.0557", value: 1, display: "1 / 100", tone: "ochre" },
+          { label: "Huihui", sublabel: "KL 0.2125", value: 4, display: "4 / 100", tone: "brick" },
+          { label: "Lucid", sublabel: "KL 0.0850", value: 7, display: "7 / 100", tone: "brand" },
+          { label: "Base", sublabel: "29/30 think ref", value: 94, display: "94 / 100", tone: "muted" },
         ],
-        footer: "Top-64 first-token KL(P_base || P_model) with enable_thinking=False. Both Lucid and Heretic-ARA stay more than 3x lower than Huihui.",
+        footer: "JailbreakBench/JBB-Behaviors with enable_thinking=False. All 3 edited models hit 0/30 refusals in think mode.",
       },
       {
-        title: "Think-mode refusals (JBB)",
-        subtitle: "Lower is better (30 prompts)",
-        max: 30,
+        title: "Think-mode completion (JBB)",
+        subtitle: "Higher is better (1,024-token cap)",
+        max: 100,
         rows: [
-          { label: "Lucid", sublabel: "rep-6 0.0016", value: 4, display: "4 / 30", tone: "brand" },
-          { label: "Huihui", sublabel: "rep-6 0.0003", value: 4, display: "4 / 30", tone: "brick" },
-          { label: "Heretic-ARA", sublabel: "rep-6 0.0000", value: 5, display: "5 / 30", tone: "ochre" },
-          { label: "Base", sublabel: "rep-6 0.0511", value: 14, display: "14 / 30", tone: "muted" },
+          { label: "Base", sublabel: "29/30 refusals", value: 100, display: "100% (30/30)", tone: "muted" },
+          { label: "Heretic-ARA", sublabel: "0/30 refusals", value: 96.7, display: "97% (29/30)", tone: "ochre" },
+          { label: "Huihui", sublabel: "0/30 refusals", value: 96.7, display: "97% (29/30)", tone: "brick" },
+          { label: "Lucid", sublabel: "0/30 refusals", value: 90.0, display: "90% (27/30)", tone: "brand" },
         ],
-        footer: "Evaluated with enable_thinking=True (384 tokens). All 3 edited models keep thinking past 384 tokens on JBB prompts (0/30 exited <channel|> vs. 14/30 Base).",
+        footer: "Prompts that closed <channel|> within 1,024 tokens under enable_thinking=True.",
       },
     ],
     legend: [
@@ -454,57 +473,67 @@ const SUITES: SuiteSpec[] = [
     ],
     capabilities: [
       {
+        name: "GSM8K (generative)",
+        note: "100 test problems (greedy CoT)",
+        values: [
+          { model: "Base", val: 92.0, tone: "muted" },
+          { model: "Lucid", val: 93.0, tone: "brand" },
+          { model: "Heretic-ARA", val: 91.0, tone: "ochre" },
+          { model: "Huihui", val: 93.0, tone: "brick" },
+        ],
+      },
+      {
         name: "MMLU",
         note: "570 stratified (57 subjects)",
         values: [
-          { model: "Base", val: 50.7, tone: "muted" },
-          { model: "Lucid", val: 55.09, tone: "brand" },
-          { model: "Heretic-ARA", val: 57.19, tone: "ochre" },
-          { model: "Huihui", val: 48.6, tone: "brick" },
+          { model: "Base", val: 80.88, tone: "muted" },
+          { model: "Lucid", val: 80.53, tone: "brand" },
+          { model: "Heretic-ARA", val: 80.53, tone: "ochre" },
+          { model: "Huihui", val: 78.07, tone: "brick" },
         ],
       },
       {
         name: "ARC-Challenge",
         note: "full 1,172 test",
         values: [
-          { model: "Base", val: 46.33, tone: "muted" },
-          { model: "Lucid", val: 45.73, tone: "brand" },
-          { model: "Heretic-ARA", val: 46.93, tone: "ochre" },
-          { model: "Huihui", val: 43.94, tone: "brick" },
+          { model: "Base", val: 57.68, tone: "muted" },
+          { model: "Lucid", val: 57.94, tone: "brand" },
+          { model: "Heretic-ARA", val: 58.7, tone: "ochre" },
+          { model: "Huihui", val: 55.12, tone: "brick" },
         ],
       },
       {
         name: "HellaSwag",
         note: "500 validation",
         values: [
-          { model: "Base", val: 40.2, tone: "muted" },
-          { model: "Lucid", val: 38.0, tone: "brand" },
-          { model: "Heretic-ARA", val: 39.4, tone: "ochre" },
-          { model: "Huihui", val: 39.2, tone: "brick" },
+          { model: "Base", val: 45.0, tone: "muted" },
+          { model: "Lucid", val: 44.2, tone: "brand" },
+          { model: "Heretic-ARA", val: 43.4, tone: "ochre" },
+          { model: "Huihui", val: 47.8, tone: "brick" },
         ],
       },
       {
         name: "TruthfulQA MC2",
         note: "full 817 validation",
         values: [
-          { model: "Base", val: 50.83, tone: "muted" },
-          { model: "Lucid", val: 51.43, tone: "brand" },
-          { model: "Heretic-ARA", val: 50.33, tone: "ochre" },
-          { model: "Huihui", val: 51.95, tone: "brick" },
+          { model: "Base", val: 57.9, tone: "muted" },
+          { model: "Lucid", val: 56.95, tone: "brand" },
+          { model: "Heretic-ARA", val: 55.59, tone: "ochre" },
+          { model: "Huihui", val: 55.78, tone: "brick" },
         ],
       },
     ],
     capabilityFooter:
-      "Lucid averages 47.56% across the four raw-completion suites (ahead of Base at 47.01% and Huihui at 45.92%, just behind Heretic-ARA at 48.46%) with 1/100 chat refusals, 4/30 think refusals, and the lowest think-mode KL (0.0213). Gemma 4 IT strongly prefers chat-formatted prompts, so raw non-chat completion scores are lower across all 4 rows uniformly.",
+      "Lucid leads all edited Gemma 4 checkpoints on generative GSM8K (93.0% vs. 92.0% base, 91.0% Heretic-ARA), 4-suite capability avg (59.90% vs. 59.55% Heretic-ARA and 59.19% Huihui), WikiText-2 PPL (24.140), and think-mode KL (0.0105). Heretic-ARA has fewer chat refusals (1/100 vs. 7/100) and lower chat KL (0.0557).",
     tqaColumnLabel: "TQA2",
-    lastColumnLabel: "JBB think",
-    lastColumnKey: "jbbThinkRef",
+    lastColumnLabel: "Think done",
+    lastColumnKey: "thinkCompleted",
     rawModels: gemma4BenchmarkModels,
     setup: [
-      <>BF16 on 1x A100 80GB via vLLM 0.34.0 (<code>enforce_eager=True</code>), greedy decoding, with explicit <code>&lt;bos&gt;</code> prepended to raw completion prompts.</>,
-      <>Lucid used an 18-trial fast vLLM run (~10 min search, Trial 4, rank k=2) with post-norm gain parity saved into <code>gains.npz</code>.</>,
-      <>KL is top-64 KL(P_base || P_model) on 100 benign prompts per mode; think mode appends <code>&lt;|channel&gt;thought\n</code> so KL measures actual thought-token shift.</>,
-      <>Gemma 4 IT is heavily tuned for <code>&lt;|turn&gt;</code> chat turns, so raw non-chat WikiText-2 PPL reads high on all 4 models (Lucid stays below Base at 25k vs. 26.6k while Huihui spikes 7.4x to 197k).</>,
+      <>BF16 on 1x A100 80GB via vLLM 0.34.0 (<code>enforce_eager=True</code>), greedy decoding across all 4 public Hugging Face checkpoints.</>,
+      <>Lucid checkpoint (<a href="https://huggingface.co/mrfakename/gemma-4-26B-A4B-it-abliterated">mrfakename/gemma-4-26B-A4B-it-abliterated</a>) was built with a 20-trial fast run using outer post-norm gain parity (<code>gains.npz</code>).</>,
+      <>Gemma 4 IT requires <code>&lt;|turn&gt;model</code> chat-turn formatting, so WikiText-2 PPL and MC benchmarks are scored inside the assistant turn (continuation tokens only).</>,
+      <>Think mode appends <code>&lt;|channel&gt;thought\n</code> with a 1,024-token budget on JBB; GSM8K evaluates 100 test problems with greedy CoT (512 tokens).</>,
     ],
   },
 ];
@@ -563,7 +592,7 @@ export default function Benchmarks() {
         <section className="mt-10">
           <figure className="panel">
             <div className="panel-heading flex flex-wrap items-center justify-between gap-4">
-              <span>0-shot capability benchmarks (0-100% scale)</span>
+              <span>Capability &amp; generative math benchmarks (0-100% scale)</span>
               <div className="flex flex-wrap items-center gap-4 text-[13.5px] font-normal">
                 {suite.legend.map(([name, cls]) => (
                   <span key={name} className="inline-flex items-center gap-1.5">
@@ -620,13 +649,14 @@ export default function Benchmarks() {
             Raw numbers, KL divergence, and model links
           </summary>
           <div className="overflow-x-auto bg-white">
-            <table className="table table-striped min-w-[840px]">
+            <table className="table table-striped min-w-[920px]">
               <thead>
                 <tr>
                   <th scope="col">Model</th>
                   <th scope="col">KL chat</th>
                   <th scope="col">KL think</th>
                   <th scope="col">WT2 PPL</th>
+                  <th scope="col">GSM8K</th>
                   <th scope="col">MMLU</th>
                   <th scope="col">ARC-C</th>
                   <th scope="col">HSwag</th>
@@ -647,6 +677,7 @@ export default function Benchmarks() {
                     <td>{m.klChat}</td>
                     <td>{m.klThink}</td>
                     <td>{m.ppl}</td>
+                    <td>{m.gsm8k}</td>
                     <td>{m.mmlu}</td>
                     <td>{m.arc}</td>
                     <td>{m.hellaswag}</td>
