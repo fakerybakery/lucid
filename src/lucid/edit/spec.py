@@ -245,9 +245,9 @@ def load_safetensors_post_norm_gains(
                     g = np.frombuffer(raw, dtype=np.float32).reshape(shp).copy().ravel()
                 else:
                     continue
-                if g.shape[0] != n_embd:
+                if g.size != 1 and g.shape[0] != n_embd:
                     continue
-                if zero_centered:
+                if zero_centered and g.shape[0] == n_embd:
                     g = g + 1.0
                 G[il, ci, :] *= g
                 matched_any = True

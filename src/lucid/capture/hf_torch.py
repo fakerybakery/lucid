@@ -100,10 +100,15 @@ class HFTorchCaptureBackend(CaptureBackend):
                 or getattr(layer, "block_sparse_moe", None)
                 or getattr(layer, "shared_mlp", None)
             )
-            pre_ffn_norm = getattr(layer, "pre_feedforward_layernorm", None)
+            pre_ffn_norm = (
+                getattr(layer, "pre_feedforward_layernorm", None)
+                or getattr(layer, "pre_ffn_norm", None)
+                or getattr(layer, "ffn_norm", None)
+            )
             has_post_ffn_norm = (
                 getattr(layer, "post_feedforward_layernorm", None) is not None
                 or getattr(layer, "post_mlp_layernorm", None) is not None
+                or getattr(layer, "post_ffn_norm", None) is not None
             )
             if pre_ffn_norm is not None:
                 norm_mod = pre_ffn_norm

@@ -91,6 +91,9 @@ class PromptConfig:
         "<|content_text|>",
         "<|end_message|>",
         "<|content_model_end_sampling|>",
+        "<ctrl100>",
+        "<ctrl1>",
+        "<eos>",
     ])
     request_special_tokens: bool = False
     arms: List[str] = field(default_factory=lambda: ["en"])

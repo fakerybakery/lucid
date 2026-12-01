@@ -92,7 +92,14 @@ class HFTorchInferenceClient:
         gains_by_slot: Dict[Tuple[int, str], np.ndarray] = {}
         if model_cfg.use_post_norm_gains:
             mod_by_name = dict(self.model.named_modules())
-            for pname, param in self.model.named_parameters():
+            seen_names: set[str] = set()
+            named_tensors: List[Tuple[str, Any]] = list(self.model.named_parameters())
+            if hasattr(self.model, "named_buffers"):
+                named_tensors.extend(self.model.named_buffers())
+            for pname, param in named_tensors:
+                if pname in seen_names:
+                    continue
+                seen_names.add(pname)
                 for cname, npat in norm_patterns.items():
                     if npat is None:
                         continue

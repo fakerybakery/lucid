@@ -116,7 +116,14 @@ def _collect_post_norm_gains(
 
     mod_by_name = dict(model.named_modules())
     gains: Dict[Tuple[int, str], np.ndarray] = {}
-    for pname, param in model.named_parameters():
+    seen_names: set[str] = set()
+    named_tensors: List[Tuple[str, Any]] = list(model.named_parameters())
+    if hasattr(model, "named_buffers"):
+        named_tensors.extend(model.named_buffers())
+    for pname, param in named_tensors:
+        if pname in seen_names:
+            continue
+        seen_names.add(pname)
         for cname, npat in norm_patterns.items():
             m = npat.match(pname)
             if m:

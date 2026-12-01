@@ -731,6 +731,43 @@ PRESETS.register("k2-horizon", ArchPreset(
     },
 ))
 
+PRESETS.register("ergo", ArchPreset(
+    name="ergo",
+    arch="ergo",
+    description="Amazon FMR Ergo MoE (sandwich norms, gated residual, transposed shared_down_proj, BF16)",
+    components=[
+        {
+            "name": "attn",
+            "gguf_suffixes": [".attn_output.weight"],
+            "safetensors_patterns": [
+                r"^(?:model\.)?layers\.(\d+)\.attention\.wo\.weight$",
+            ],
+            "post_norm_safetensors_pattern": (
+                r"^(?:model\.)?layers\.(\d+)\.(?:post_attention_norm\.weight|post_attention_residual\.branch_coefficient)$"
+            ),
+            "label": "attention wo",
+        },
+        {
+            "name": "mlp",
+            "gguf_suffixes": [".ffn_down_shexp.weight", ".ffn_down.weight"],
+            "safetensors_patterns": [
+                r"^(?:model\.)?layers\.(\d+)\.feed_forward\.(?:down\.weight|shared_down_proj(?:\.weight)?)$",
+            ],
+            "post_norm_safetensors_pattern": (
+                r"^(?:model\.)?layers\.(\d+)\.(?:post_ffn_norm\.weight|post_ffn_residual\.branch_coefficient|feed_forward\.shared_expert_output_norm\.scale)$"
+            ),
+            "label": "feed_forward shared_down_proj / dense down",
+        },
+    ],
+    use_post_norm_gains=True,
+    end_think_token="<ctrl2>",
+    request_special_tokens=True,
+    default_modes={
+        "chat": {"template_kwargs": {"enable_thinking": False}},
+        "think": {"template_kwargs": {"enable_thinking": True}},
+    },
+))
+
 ARCH_TO_PRESET: Dict[str, str] = {
     # Llama & standard HF dense/VLM families
     "llama": "llama",
@@ -950,6 +987,13 @@ ARCH_TO_PRESET: Dict[str, str] = {
     "jais3_mova": "k2-horizon",
     "jais-3-mova": "k2-horizon",
     "ifm": "k2-horizon",
+    # Amazon FMR Ergo
+    "ergo": "ergo",
+    "ergo2": "ergo",
+    "ergo_for_causal_lm": "ergo",
+    "ergoforcausallm": "ergo",
+    "amazon_ergo": "ergo",
+    "amazon-ergo": "ergo",
 }
 
 
@@ -1262,12 +1306,12 @@ def inspect_safetensors_dir(model_dir: str | Path) -> InspectionReport:
             scale_suffix = "_scale_inv"
         elif name.endswith(".qscale_weight"):
             scale_suffix = ".qscale_weight"
-        elif name.endswith(".scale") and scale_suffix is None:
+        elif name.endswith(".scale") and scale_suffix is None and (name[:-6] + ".weight") in weight_map:
             scale_suffix = ".scale"
 
-        if "post_attention_layernorm" in name or "post_self_attn_layernorm" in name:
+        if "post_attention_layernorm" in name or "post_self_attn_layernorm" in name or "post_attention_norm" in name:
             has_post_attn = True
-        if "post_feedforward_layernorm" in name or "post_mlp_layernorm" in name:
+        if "post_feedforward_layernorm" in name or "post_mlp_layernorm" in name or "post_ffn_norm" in name:
             has_post_ffw = True
         if ".self_attn.v_experts." in name or ".self_attn.v_router." in name:
             has_mova_v_experts = True
@@ -1286,9 +1330,9 @@ def inspect_safetensors_dir(model_dir: str | Path) -> InspectionReport:
             if not n_embd and name in sample_headers:
                 n_embd = int(sample_headers[name]["shape"][0])
         elif re.search(
-            r"(?:shared_experts?\.down_proj|shared_experts\.w2|feed_forward\.(?:w2|down_proj)|"
+            r"(?:(?:shared_experts?\.down_proj|shared_experts\.w2|feed_forward\.(?:w2|down_proj|down)|"
             r"shared_mlp\.output_linear|mixer\.(?:down_proj|shared_experts?\.down_proj)|"
-            r"mlp\.(?:down_proj|dense_4h_to_h|fc2|c_proj))\.weight$",
+            r"mlp\.(?:down_proj|dense_4h_to_h|fc2|c_proj))\.weight|feed_forward\.shared_down_proj(?:\.weight)?)$",
             name,
         ):
             detected.setdefault("mlp", []).append(name)
@@ -1344,6 +1388,8 @@ def inspect_safetensors_dir(model_dir: str | Path) -> InspectionReport:
             suggested = "granite"
         elif any(".mamba.out_proj." in s for s in detected.get("attn", [])):
             suggested = "jamba"
+        elif any("shared_down_proj" in s or ".feed_forward.down.weight" in s for s in detected.get("mlp", [])):
+            suggested = "ergo"
         elif any(".attention.wo." in s for s in detected.get("attn", [])):
             suggested = "internlm"
         elif any(".mlp.fc2." in s for s in detected.get("mlp", [])):

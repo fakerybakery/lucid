@@ -144,6 +144,9 @@ def infer_prompt_config(template_str: str, base: Optional[PromptConfig] = None) 
         cfg.request_special_tokens = True
     elif "<ifm|think>" in template_str or "</ifm|think>" in template_str:
         cfg.end_think_token = "</ifm|think>"
+    elif "<ctrl2>" in template_str:
+        cfg.end_think_token = "<ctrl2>"
+        cfg.request_special_tokens = True
     elif "[/THINK]" in template_str:
         cfg.end_think_token = "[/THINK]"
     elif "</think>" in template_str:

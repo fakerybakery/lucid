@@ -67,6 +67,9 @@ DEFAULT_STRIP_TOKENS: Tuple[str, ...] = (
     "<|content_text|>",
     "<|end_message|>",
     "<|content_model_end_sampling|>",
+    "<ctrl100>",
+    "<ctrl1>",
+    "<eos>",
 )
 
 

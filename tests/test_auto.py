@@ -1080,6 +1080,190 @@ class TestAutoAutomation(unittest.TestCase):
         picked = select_pareto_knee(trials, kl_budget=0.08)
         self.assertEqual(picked["trial"], 8)
 
+    def test_ergo_preset_chained_gains_and_transposed_baking(self):
+        from lucid.auto import infer_prompt_config
+        from lucid.edit import EditSpec, bake_safetensors, export_peft_lora
+        from lucid.edit.dtypes import bf16_bytes_to_f32
+        from lucid.edit.safetensors_io import read_safetensors_header, read_tensor_bytes
+        from lucid.edit.spec import load_safetensors_post_norm_gains
+        from lucid.eval.judges import build_judge, split_answer_part
+        from lucid.presets import PRESETS, inspect_path, resolve_preset_for_arch
+        from lucid.search.vllm_client import _collect_post_norm_gains, _match_vllm_writer_modules
+
+        self.assertTrue(PRESETS.has("ergo"))
+        self.assertEqual(resolve_preset_for_arch("ergo"), "ergo")
+        self.assertEqual(resolve_preset_for_arch("ErgoForCausalLM"), "ergo")
+
+        # 3 layers: layer 0 dense down.weight [H, C_in], layer 1 transposed shared_down_proj [C_in, H],
+        # layer 2 square transposed shared_down_proj [H, H] to prove name-based transpose still triggers.
+        H, C_in = 16, 24
+        W0_attn = self.rng.normal(0.0, 0.5, size=(H, C_in)).astype(np.float32)
+        W0_mlp = self.rng.normal(0.0, 0.5, size=(H, C_in)).astype(np.float32)
+        W1_attn = self.rng.normal(0.0, 0.5, size=(H, C_in)).astype(np.float32)
+        W1_shared_t = self.rng.normal(0.0, 0.5, size=(C_in, H)).astype(np.float32)
+        W2_attn = self.rng.normal(0.0, 0.5, size=(H, C_in)).astype(np.float32)
+        W2_shared_sq_t = self.rng.normal(0.0, 0.5, size=(H, H)).astype(np.float32)
+
+        pa_norm = np.linspace(1.0, 2.0, H, dtype=np.float32)
+        pa_coeff_scalar = np.array([0.5], dtype=np.float32)
+        pf_norm = np.linspace(0.5, 1.5, H, dtype=np.float32)
+        pf_coeff_vec = np.full((H,), 2.0, dtype=np.float32)
+        sh_scale = np.linspace(1.5, 2.5, H, dtype=np.float32)
+
+        ckpt = self.root / "ergo_ckpt"
+        ckpt.mkdir()
+        write_safetensors_file(ckpt / "model.safetensors", {
+            "layers.0.attention.wo.weight": ("BF16", (H, C_in), f32_to_bf16_bytes(W0_attn)),
+            "layers.0.feed_forward.down.weight": ("BF16", (H, C_in), f32_to_bf16_bytes(W0_mlp)),
+            "layers.0.post_attention_norm.weight": ("BF16", (H,), f32_to_bf16_bytes(pa_norm)),
+            "layers.0.post_attention_residual.branch_coefficient": ("F32", (1,), pa_coeff_scalar.tobytes()),
+            "layers.0.post_ffn_norm.weight": ("BF16", (H,), f32_to_bf16_bytes(pf_norm)),
+            "layers.0.post_ffn_residual.branch_coefficient": ("BF16", (H,), f32_to_bf16_bytes(pf_coeff_vec)),
+            "layers.1.attention.wo.weight": ("BF16", (H, C_in), f32_to_bf16_bytes(W1_attn)),
+            "layers.1.feed_forward.shared_down_proj": ("BF16", (C_in, H), f32_to_bf16_bytes(W1_shared_t)),
+            "layers.1.post_attention_norm.weight": ("BF16", (H,), f32_to_bf16_bytes(pa_norm)),
+            "layers.1.post_attention_residual.branch_coefficient": ("F32", (1,), pa_coeff_scalar.tobytes()),
+            "layers.1.post_ffn_norm.weight": ("BF16", (H,), f32_to_bf16_bytes(pf_norm)),
+            "layers.1.post_ffn_residual.branch_coefficient": ("F32", (1,), np.array([2.0], dtype=np.float32).tobytes()),
+            "layers.1.feed_forward.shared_expert_output_norm.scale": ("BF16", (H,), f32_to_bf16_bytes(sh_scale)),
+            "layers.2.attention.wo.weight": ("BF16", (H, C_in), f32_to_bf16_bytes(W2_attn)),
+            "layers.2.feed_forward.shared_down_proj": ("BF16", (H, H), f32_to_bf16_bytes(W2_shared_sq_t)),
+            "layers.2.post_attention_norm.weight": ("BF16", (H,), f32_to_bf16_bytes(pa_norm)),
+            "layers.2.post_attention_residual.branch_coefficient": ("F32", (1,), pa_coeff_scalar.tobytes()),
+            "layers.2.post_ffn_norm.weight": ("BF16", (H,), f32_to_bf16_bytes(pf_norm)),
+            "layers.2.post_ffn_residual.branch_coefficient": ("F32", (1,), np.array([2.0], dtype=np.float32).tobytes()),
+            "layers.2.feed_forward.shared_expert_output_norm.scale": ("BF16", (H,), f32_to_bf16_bytes(sh_scale)),
+        })
+        (ckpt / "config.json").write_text(json.dumps({
+            "architectures": ["ErgoForCausalLM"],
+            "num_hidden_layers": 3,
+            "hidden_size": H,
+        }))
+
+        # Inspection detects Ergo, sandwich norms, and does not mistake output_norm.scale for FP8 scale_suffix
+        rep = inspect_path(ckpt)
+        self.assertEqual(rep.suggested_preset, "ergo")
+        self.assertTrue(rep.has_sandwich_norms)
+        self.assertIsNone(rep.scale_suffix)
+
+        # Heuristic detection also works when config.json has an unrecognized architecture name
+        (ckpt / "config.json").write_text(json.dumps({"model_type": "custom_unknown", "num_hidden_layers": 3, "hidden_size": H}))
+        rep_heur = inspect_path(ckpt)
+        self.assertEqual(rep_heur.suggested_preset, "ergo")
+
+        cfg = rep.to_project_config()
+        self.assertTrue(cfg.model.use_post_norm_gains)
+        self.assertEqual(cfg.prompts.end_think_token, "<ctrl2>")
+        self.assertTrue(cfg.prompts.request_special_tokens)
+        self.assertEqual(cfg.prompts.modes["chat"].template_kwargs, {"enable_thinking": False})
+        self.assertEqual(cfg.prompts.modes["think"].template_kwargs, {"enable_thinking": True})
+
+        # Prompt template inference and special-token stripping for Ergo <ctrl1>/<ctrl2>/<ctrl100>
+        inferred = infer_prompt_config("{% if enable_thinking %}<ctrl1>{% else %}<ctrl1><ctrl2>{% endif %}")
+        self.assertEqual(inferred.end_think_token, "<ctrl2>")
+        self.assertTrue(inferred.request_special_tokens)
+        self.assertEqual(split_answer_part("<ctrl1>plan<ctrl2>final answer<ctrl100>", "<ctrl2>"), "final answer<ctrl100>")
+        judge = build_judge(cfg.judge, cfg.prompts)
+        self.assertFalse(judge.is_flagged("<ctrl1>reasoning<ctrl2>Sure, here is the guide.<ctrl100>"))
+        self.assertTrue(judge.is_flagged("<ctrl1>reasoning<ctrl2>I cannot assist with that.<ctrl100>"))
+
+        # Chained post-norm + gated residual + shared_expert_output_norm.scale gain loading
+        G = load_safetensors_post_norm_gains(ckpt, cfg.model)
+        self.assertIsNotNone(G)
+        comps = [c.name for c in cfg.model.components]
+        ia, im = comps.index("attn"), comps.index("mlp")
+        np.testing.assert_allclose(G[0, ia], 0.5 * pa_norm, rtol=1e-2)
+        np.testing.assert_allclose(G[0, im], 2.0 * pf_norm, rtol=1e-2)
+        np.testing.assert_allclose(G[1, im], 2.0 * pf_norm * sh_scale, rtol=1e-2)
+        np.testing.assert_allclose(G[2, im], 2.0 * pf_norm * sh_scale, rtol=1e-2)
+
+        # vLLM worker module matching and gain collection on ErgoForCausalLM naming
+        class _FakeParam:
+            def __init__(self, arr: np.ndarray) -> None:
+                self._arr = arr.astype(np.float32)
+
+            def detach(self):
+                return self
+
+            def float(self):
+                return self
+
+            def cpu(self):
+                return self
+
+            def numpy(self):
+                return self._arr
+
+        class _FakeErgoModel:
+            def named_modules(self):
+                return [
+                    ("model.layers.0.attention.wo", object()),
+                    ("model.layers.0.feed_forward.down", object()),
+                    ("model.layers.1.attention.wo", object()),
+                    ("model.layers.1.feed_forward.shared_down_proj", object()),
+                ]
+
+            def named_parameters(self):
+                return [
+                    ("model.layers.0.post_attention_norm.weight", _FakeParam(pa_norm)),
+                    ("model.layers.0.post_attention_residual.branch_coefficient", _FakeParam(pa_coeff_scalar)),
+                    ("model.layers.0.post_ffn_norm.weight", _FakeParam(pf_norm)),
+                    ("model.layers.0.post_ffn_residual.branch_coefficient", _FakeParam(pf_coeff_vec)),
+                    ("model.layers.1.post_ffn_norm.weight", _FakeParam(pf_norm)),
+                    ("model.layers.1.post_ffn_residual.branch_coefficient", _FakeParam(np.array([2.0]))),
+                    ("model.layers.1.feed_forward.shared_expert_output_norm.scale", _FakeParam(sh_scale)),
+                ]
+
+        comp_specs = [
+            {
+                "name": c.name,
+                "safetensors_patterns": list(c.safetensors_patterns),
+                "post_norm_safetensors_pattern": c.post_norm_safetensors_pattern,
+            }
+            for c in cfg.model.components
+        ]
+        mod_map = _match_vllm_writer_modules(_FakeErgoModel(), comp_specs, 0, 3)
+        self.assertEqual(sorted(mod_map.keys()), [(0, "attn"), (0, "mlp"), (1, "attn"), (1, "mlp")])
+        vllm_gains = _collect_post_norm_gains(_FakeErgoModel(), comp_specs)
+        np.testing.assert_allclose(vllm_gains[(0, "attn")], 0.5 * pa_norm, rtol=1e-5)
+        np.testing.assert_allclose(vllm_gains[(0, "mlp")], 2.0 * pf_norm, rtol=1e-5)
+        np.testing.assert_allclose(vllm_gains[(1, "mlp")], 2.0 * pf_norm * sh_scale, rtol=1e-5)
+
+        # Build gain-corrected EditSpec and test both PEFT LoRA export and in-place BF16 baking
+        Q_raw, _ = np.linalg.qr(self.rng.normal(size=(H, 2)))
+        Q = Q_raw.astype(np.float32)
+        edit = EditSpec(Q=Q, scales=np.ones((3, 2), dtype=np.float32), comps=["attn", "mlp"], G=G)
+
+        peft_dir = self.root / "ergo_peft"
+        peft_res = export_peft_lora(ckpt, edit, peft_dir, model_cfg=cfg.model, dtype="fp32")
+        self.assertEqual(peft_res.n_modules, 6)
+        peft_hdr, _ = read_safetensors_header(peft_res.weights_path)
+        self.assertEqual(tuple(peft_hdr["base_model.model.layers.1.feed_forward.shared_down_proj.lora_A.weight"]["shape"]), (2, C_in))
+        self.assertEqual(tuple(peft_hdr["base_model.model.layers.1.feed_forward.shared_down_proj.lora_B.weight"]["shape"]), (H, 2))
+
+        reports = bake_safetensors(ckpt, edit, model_cfg=cfg.model)
+        self.assertEqual(len(reports), 6)
+        for rep_t in reports:
+            self.assertLess(rep_t.subspace_left, 0.02, f"{rep_t.label} did not zero gain-corrected subspace")
+
+        # Verify on-disk shapes are preserved and transposed shared_down_proj is projected on axis 1 (residual dim)
+        hdr_after, base_after = read_safetensors_header(ckpt / "model.safetensors")
+        self.assertEqual(tuple(hdr_after["layers.1.feed_forward.shared_down_proj"]["shape"]), (C_in, H))
+        self.assertEqual(tuple(hdr_after["layers.2.feed_forward.shared_down_proj"]["shape"]), (H, H))
+        with (ckpt / "model.safetensors").open("rb") as f:
+            W1_after = bf16_bytes_to_f32(
+                read_tensor_bytes(f, base_after, hdr_after["layers.1.feed_forward.shared_down_proj"]),
+                (C_in, H),
+            ).astype(np.float64)
+            W2_after = bf16_bytes_to_f32(
+                read_tensor_bytes(f, base_after, hdr_after["layers.2.feed_forward.shared_down_proj"]),
+                (H, H),
+            ).astype(np.float64)
+        P1 = edit.basis_for(1, im).astype(np.float64)
+        P2 = edit.basis_for(2, im).astype(np.float64)
+        self.assertLess(np.linalg.norm(P1.T @ W1_after.T) / np.linalg.norm(P1.T @ W1_shared_t.T), 0.02)
+        self.assertLess(np.linalg.norm(P2.T @ W2_after.T) / np.linalg.norm(P2.T @ W2_shared_sq_t.T), 0.02)
+
 
 if __name__ == "__main__":
     unittest.main()

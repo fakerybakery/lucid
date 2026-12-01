@@ -55,6 +55,7 @@ DEFAULT_SAFETENSORS_PATTERNS: Dict[str, List[str]] = {
     "mlp": [
         r"^(?:model\.(?:language_model\.)?|language_model\.(?:model\.)?)layers\.(\d+)\.(?:mlp|feed_forward)\.(?:shared_experts?\.down_proj|down_proj)\.weight$",
         r"^(?:model\.(?:language_model\.)?|language_model\.(?:model\.)?)layers\.(\d+)\.(?:feed_forward\.w2|shared_mlp\.output_linear|mlp\.(?:fc2|c_proj))\.weight$",
+        r"^(?:model\.)?layers\.(\d+)\.feed_forward\.(?:down\.weight|shared_down_proj(?:\.weight)?)$",
         r"^transformer\.encoder\.layers\.(\d+)\.mlp\.dense_4h_to_h\.weight$",
         r"^transformer\.h\.(\d+)\.mlp\.(?:dense_4h_to_h|c_proj)\.weight$",
         r"^gpt_neox\.layers\.(\d+)\.mlp\.dense_4h_to_h\.weight$",
@@ -92,6 +93,15 @@ class BakeTensorReport:
             f"subspace-left {self.subspace_left:.4f} (ideal {self.ideal_left:.4f}) "
             f"rounding-in-subspace {self.subspace_err:.4f} weight-err {self.weight_err:.4f}"
         )
+
+
+def _is_transposed_writer(name: str, shape: Sequence[int], residual_dim: int) -> bool:
+    """Detect 2D writer tensors stored as [in, out] on disk (e.g., Ergo feed_forward.shared_down_proj)."""
+    if len(shape) != 2:
+        return False
+    if name.endswith(".shared_down_proj") and int(shape[1]) == residual_dim:
+        return True
+    return int(shape[0]) != residual_dim and int(shape[1]) == residual_dim
 
 
 def _expand_block_scales(S: np.ndarray, shape: Tuple[int, ...], bo: int, bi: int) -> np.ndarray:
@@ -445,17 +455,22 @@ def bake_safetensors(
                 f, hdr, base = _fh(weight_map[name])
                 wi = hdr[name]
                 dt = wi["dtype"]
-                W = _decode_float_tensor(read_tensor_bytes(f, base, wi), dt, wi["shape"]).astype(np.float64)
+                W_raw = _decode_float_tensor(read_tensor_bytes(f, base, wi), dt, wi["shape"]).astype(np.float64)
+                transposed = _is_transposed_writer(name, W_raw.shape, Qg.shape[0])
+                W = np.ascontiguousarray(W_raw.T) if transposed else W_raw
                 if W.shape[-2] != Qg.shape[0]:
                     raise ValueError(f"{name}: residual dim {W.shape[-2]} != Q dim {Qg.shape[0]}")
                 W2 = project_weight_matrix(W, Qg, s, norm_preserving=edit.norm_preserving)
                 if dt == "BF16" and bcfg.bf16_diffuse:
                     W3_f32 = bf16_diffuse(W2.astype(np.float32), Qf, lam=bcfg.diffuse_lambda)
-                    raw_out = f32_to_bf16_bytes(W3_f32)
-                    W3 = bf16_bytes_to_f32(raw_out, W.shape).astype(np.float64)
+                    W_write = np.ascontiguousarray(W3_f32.T) if transposed else W3_f32
+                    raw_out = f32_to_bf16_bytes(W_write)
+                    W3_raw = bf16_bytes_to_f32(raw_out, W_raw.shape).astype(np.float64)
                 else:
-                    raw_out = _encode_float_tensor(W2.astype(np.float32), dt)
-                    W3 = _decode_float_tensor(raw_out, dt, W.shape).astype(np.float64)
+                    W_write = np.ascontiguousarray(W2.T) if transposed else W2
+                    raw_out = _encode_float_tensor(W_write.astype(np.float32), dt)
+                    W3_raw = _decode_float_tensor(raw_out, dt, W_raw.shape).astype(np.float64)
+                W3 = W3_raw.T if transposed else W3_raw
 
                 write_tensor_bytes(f, base, wi, raw_out)
                 base_norm = max(float(np.linalg.norm(np.einsum("dk,...dc->...kc", Qg, W))), 1e-30)

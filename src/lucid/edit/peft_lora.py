@@ -23,6 +23,7 @@ from lucid.edit.bake import (
     _decode_float_tensor,
     _encode_float_tensor,
     _expand_block_scales,
+    _is_transposed_writer,
     _resolve_scale_tensor,
     find_bake_targets,
 )
@@ -162,6 +163,8 @@ def export_peft_lora(
                     skipped_3d += 1
                     continue
                 Q = edit.basis_for(il, ci).astype(np.float64)
+                if _is_transposed_writer(tname, W.shape, Q.shape[0]):
+                    W = np.ascontiguousarray(W.T)
                 if W.shape[0] != Q.shape[0]:
                     raise ValueError(f"{tname}: output dim {W.shape[0]} != Q dim {Q.shape[0]}")
 
