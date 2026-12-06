@@ -107,6 +107,22 @@ PRESETS.register("qwen4exp", ArchPreset(
     default_modes={"chat": {"template_kwargs": {"enable_thinking": False}}, "think": {"template_kwargs": {}}},
 ))
 
+PRESETS.register("qwen4-moe", ArchPreset(
+    name="qwen4-moe",
+    arch="qwen4exp",
+    description="Qwen4 MoE (35B-A3B: 3:1 GatedDeltaNet + QSA sparse attention, 4-stream hyper-connections, PLE, BF16/FP8/GGUF)",
+    components=[
+        _std_attn(extra_gguf=[".ssm_out.weight"], label="QSA self_attn o_proj / GatedDeltaNet linear_attn out_proj"),
+        _std_mlp(label="shared_expert down_proj"),
+    ],
+    capture_points_mode="hyper_connection",
+    end_think_token="</think>",
+    default_modes={
+        "chat": {"template_kwargs": {"enable_thinking": False}},
+        "think": {"template_kwargs": {"enable_thinking": True}},
+    },
+))
+
 PRESETS.register("gigachat4", ArchPreset(
     name="gigachat4",
     arch="gigachat4",
@@ -833,6 +849,15 @@ ARCH_TO_PRESET: Dict[str, str] = {
     "qwen3_8_flash_next": "qwen4exp",
     "qwen38_flash_next": "qwen4exp",
     "qwen38-flash-next": "qwen4exp",
+    "qwen4": "qwen4-moe",
+    "qwen4_moe": "qwen4-moe",
+    "qwen4_moe_text": "qwen4-moe",
+    "qwen4-moe": "qwen4-moe",
+    "qwen4moe": "qwen4-moe",
+    "qwen4_35b_a3b": "qwen4-moe",
+    "qwen4-35b-a3b": "qwen4-moe",
+    "qwen4moeforconditionalgeneration": "qwen4-moe",
+    "qwen4moeforcausallm": "qwen4-moe",
     # GigaChat 4
     "gigachat4": "gigachat4",
     "gigachat_4": "gigachat4",
@@ -1299,6 +1324,7 @@ def inspect_safetensors_dir(model_dir: str | Path) -> InspectionReport:
     max_layer = -1
 
     has_mova_v_experts = False
+    has_hyper_connections = False
     for name in weight_map:
         if name.startswith("mtp."):
             continue
@@ -1315,6 +1341,8 @@ def inspect_safetensors_dir(model_dir: str | Path) -> InspectionReport:
             has_post_ffw = True
         if ".self_attn.v_experts." in name or ".self_attn.v_router." in name:
             has_mova_v_experts = True
+        if ".attn_hyper_connection." in name or ".mlp_hyper_connection." in name:
+            has_hyper_connections = True
 
         m_layer = re.search(r"(?:^|\.)(?:layers|h)\.(\d+)\.", name)
         if m_layer:
@@ -1355,10 +1383,14 @@ def inspect_safetensors_dir(model_dir: str | Path) -> InspectionReport:
     ):
         ue8m0 = True
 
-    tok_cfg = d / "tokenizer_config.json"
-    has_template = False
-    if tok_cfg.exists():
-        has_template = bool(json.loads(tok_cfg.read_text(encoding="utf-8")).get("chat_template"))
+    has_template = (d / "chat_template.jinja").exists() or (d / "tokenizer-compat" / "chat_template.jinja").exists()
+    if not has_template:
+        for tok_rel in ("tokenizer_config.json", "tokenizer-compat/tokenizer_config.json"):
+            tok_cfg = d / tok_rel
+            if tok_cfg.exists():
+                if json.loads(tok_cfg.read_text(encoding="utf-8")).get("chat_template"):
+                    has_template = True
+                    break
 
     # Heuristic preset match
     suggested = resolve_preset_for_arch(arch)
@@ -1370,6 +1402,8 @@ def inspect_safetensors_dir(model_dir: str | Path) -> InspectionReport:
             suggested = "mistral"
         elif "rup" in detected:
             suggested = "hy_v4_flash"
+        elif has_hyper_connections and any(".linear_attn.out_proj." in s or ".self_attn.o_proj." in s for s in detected.get("attn", [])):
+            suggested = "qwen4-moe"
         elif any("w2_weight" in s for s in detected.get("exp", [])):
             suggested = "inkling2_loop"
         elif any("wo_b" in s for s in detected.get("attn", [])):

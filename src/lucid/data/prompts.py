@@ -109,10 +109,18 @@ def load_chat_template(
             if isinstance(tpl, str) and tpl:
                 return tpl
         elif src.is_dir():
-            for cand in ("chat_template.jinja", "tokenizer_config.json"):
+            for cand in (
+                "chat_template.jinja",
+                "tokenizer_config.json",
+                "tokenizer-compat/chat_template.jinja",
+                "tokenizer-compat/tokenizer_config.json",
+            ):
                 cp = src / cand
                 if cp.exists():
-                    return load_chat_template(cp)
+                    try:
+                        return load_chat_template(cp)
+                    except ValueError:
+                        continue
             ggufs = sorted(src.glob("*.gguf"))
             if ggufs:
                 return load_chat_template(model_source=ggufs[0])

@@ -84,15 +84,21 @@ class HFTorchCaptureBackend(CaptureBackend):
                 nonlocal batch_buf
                 h = inputs[0] if isinstance(inputs, tuple) else inputs
                 if batch_buf is not None:
+                    if h.ndim == 4:
+                        h = h.mean(dim=-2)
                     batch_buf[:, point_idx, :] = h[:, -1, :].detach().float().cpu().numpy()
             return _hook
 
         for il, layer in enumerate(layers):
-            pre_attn_mod = (
-                getattr(layer, "input_layernorm", None)
-                if (hasattr(layer, "mlp_res_proj") or hasattr(layer, "attn_res_proj"))
-                else None
-            ) or layer
+            is_hc_layer = hasattr(layer, "attn_hyper_connection") or hasattr(layer, "mlp_hyper_connection")
+            if is_hc_layer:
+                pre_attn_mod = getattr(layer, "self_attn", None) or getattr(layer, "linear_attn", None) or layer
+            else:
+                pre_attn_mod = (
+                    getattr(layer, "input_layernorm", None)
+                    if (hasattr(layer, "mlp_res_proj") or hasattr(layer, "attn_res_proj"))
+                    else None
+                ) or layer
             handles.append(pre_attn_mod.register_forward_pre_hook(_make_pre_hook(2 * il)))
             mlp_mod = (
                 getattr(layer, "mlp", None)
@@ -110,7 +116,9 @@ class HFTorchCaptureBackend(CaptureBackend):
                 or getattr(layer, "post_mlp_layernorm", None) is not None
                 or getattr(layer, "post_ffn_norm", None) is not None
             )
-            if pre_ffn_norm is not None:
+            if is_hc_layer:
+                norm_mod = mlp_mod
+            elif pre_ffn_norm is not None:
                 norm_mod = pre_ffn_norm
             elif has_post_ffn_norm:
                 norm_mod = mlp_mod

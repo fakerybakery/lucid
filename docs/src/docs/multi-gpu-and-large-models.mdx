@@ -18,7 +18,7 @@ This checks two things that otherwise fail silently:
 1. Whether the graph names a pre-FFN residual tensor (`ffn_inp`, `hc_ffn_pre`, or `attn_residual`) for `llama-ablate-capture`.
 2. Whether any residual writer (`layer.wo`, `layer.ssm_out`, `layer.ffn_down`, `layer.ffn_routed_up`) calls raw `ggml_mul_mat(...)` instead of `build_lora_mm(...)` or `build_ffn(...)`, which causes `llama-server` to silently ignore LoRA adapters on that component.
 
-For supported architectures with known patches (`qwen4exp`, `glm5-next`, `bailingmoe3`, `hy_v4_flash`), apply them idempotently before building:
+For supported architectures with known patches (`qwen4-moe`, `qwen4exp`, `glm5-next`, `bailingmoe3`, `hy_v4_flash`), apply them idempotently before building:
 
 ```bash
 lucid patch-lcpp /path/to/llama.cpp --arch glm5-next

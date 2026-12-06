@@ -88,6 +88,9 @@ KNOWN_PATCHES: Dict[str, List[PatchOp]] = {
 
 
 KNOWN_PATCHES["qwen38-flash-next"] = KNOWN_PATCHES["qwen4exp"]
+KNOWN_PATCHES["qwen4-moe"] = KNOWN_PATCHES["qwen4exp"]
+KNOWN_PATCHES["qwen4_moe"] = KNOWN_PATCHES["qwen4exp"]
+KNOWN_PATCHES["qwen4"] = KNOWN_PATCHES["qwen4exp"]
 
 
 def audit_llama_cpp_arch(arch_cpp_path: str | Path) -> GraphAuditResult:

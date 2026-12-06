@@ -1264,6 +1264,125 @@ class TestAutoAutomation(unittest.TestCase):
         self.assertLess(np.linalg.norm(P1.T @ W1_after.T) / np.linalg.norm(P1.T @ W1_shared_t.T), 0.02)
         self.assertLess(np.linalg.norm(P2.T @ W2_after.T) / np.linalg.norm(P2.T @ W2_shared_sq_t.T), 0.02)
 
+    def test_qwen4_35b_a3b_preset_recipe_compat_template_and_baking(self):
+        from lucid.data.prompts import PromptRenderer, load_chat_template
+        from lucid.edit import EditSpec, bake_safetensors, export_peft_lora
+        from lucid.edit.bake import find_bake_targets
+        from lucid.infra.lcpp_patch import KNOWN_PATCHES
+        from lucid.presets import PRESETS, inspect_path, resolve_preset_for_arch
+        from lucid.search.vllm_client import _match_vllm_writer_modules
+
+        self.assertTrue(PRESETS.has("qwen4-moe"))
+        for arch_key in ("qwen4_moe", "qwen4_moe_text", "Qwen4MoeForConditionalGeneration", "qwen4-35b-a3b", "qwen4"):
+            self.assertEqual(resolve_preset_for_arch(arch_key), "qwen4-moe")
+        self.assertIn("qwen4-moe", KNOWN_PATCHES)
+        self.assertEqual(KNOWN_PATCHES["qwen4-moe"], KNOWN_PATCHES["qwen4exp"])
+
+        recipe = ProjectConfig.load("examples/qwen4_35b_a3b.toml")
+        self.assertEqual(recipe.model.name, "Qwen4-35B-A3B")
+        self.assertEqual(recipe.model.arch, "qwen4exp")
+        self.assertEqual(recipe.model.n_layer, 40)
+        self.assertEqual(recipe.model.n_embd, 2048)
+        self.assertEqual(recipe.model.capture_points_mode, "hyper_connection")
+        self.assertEqual(recipe.model.component_names(), ["attn", "mlp"])
+        self.assertEqual(recipe.prompts.end_think_token, "</think>")
+        self.assertEqual(recipe.prompts.modes["chat"].template_kwargs, {"enable_thinking": False})
+        self.assertEqual(recipe.prompts.modes["think"].template_kwargs, {"enable_thinking": True})
+
+        # Synthetic 4-layer 3:1 GatedDeltaNet + QSA Qwen4-35B-A3B checkpoint with tokenizer-compat template
+        H, C_in = 16, 24
+        W = self.rng.normal(0.0, 0.5, size=(H, C_in)).astype(np.float32)
+        W_bf16 = f32_to_bf16_bytes(W)
+        W_exp = f32_to_bf16_bytes(self.rng.normal(0.0, 0.2, size=(4, H, 8)).astype(np.float32))
+        hc_norm = f32_to_bf16_bytes(np.ones((4, H), dtype=np.float32))
+
+        tensors = {
+            "mtp.layers.0.self_attn.o_proj.weight": ("BF16", (H, C_in), W_bf16),
+            "mtp.layers.0.mlp.shared_expert.down_proj.weight": ("BF16", (H, C_in), W_bf16),
+        }
+        for il in range(4):
+            prefix = f"model.language_model.layers.{il}"
+            if il % 4 == 3:
+                tensors[f"{prefix}.self_attn.o_proj.weight"] = ("BF16", (H, C_in), W_bf16)
+            else:
+                tensors[f"{prefix}.linear_attn.out_proj.weight"] = ("BF16", (H, C_in), W_bf16)
+            tensors[f"{prefix}.mlp.shared_expert.down_proj.weight"] = ("BF16", (H, C_in), W_bf16)
+            tensors[f"{prefix}.mlp.experts.down_proj"] = ("BF16", (4, H, 8), W_exp)
+            tensors[f"{prefix}.attn_hyper_connection.hc_norm.weight"] = ("BF16", (4, H), hc_norm)
+            tensors[f"{prefix}.mlp_hyper_connection.hc_norm.weight"] = ("BF16", (4, H), hc_norm)
+
+        ckpt = self.root / "qwen4_35b_a3b_ckpt"
+        ckpt.mkdir()
+        write_safetensors_file(ckpt / "model.safetensors", tensors)
+        (ckpt / "config.json").write_text(json.dumps({
+            "architectures": ["Qwen4MoeForConditionalGeneration"],
+            "model_type": "qwen4_moe",
+            "text_config": {
+                "model_type": "qwen4_moe_text",
+                "num_hidden_layers": 4,
+                "hidden_size": H,
+                "hc_count": 4,
+                "full_attention_interval": 4,
+            },
+        }))
+        # Root tokenizer_config.json has no inline chat_template; Qwen4 places it under tokenizer-compat/
+        (ckpt / "tokenizer_config.json").write_text(json.dumps({"tokenizer_class": "Qwen4Tokenizer"}))
+        compat_dir = ckpt / "tokenizer-compat"
+        compat_dir.mkdir()
+        qwen4_tpl = (
+            "{%- set enable_thinking = enable_thinking | default(none) -%}"
+            "{%- set effort = 'off' if enable_thinking is sameas false else 'high' -%}"
+            "<|im_start|>system\nReasoning effort is set to {{ effort }}.<|im_end|>\n"
+            "{%- for m in messages -%}<|im_start|>{{ m['role'] }}\n{{ m['content'] }}<|im_end|>\n{%- endfor -%}"
+            "{%- if add_generation_prompt -%}<|im_start|>assistant\n<think>{%- if effort == 'off' -%}</think>{%- endif -%}{%- endif -%}"
+        )
+        (compat_dir / "chat_template.jinja").write_text(qwen4_tpl, encoding="utf-8")
+
+        rep = inspect_path(ckpt)
+        self.assertEqual(rep.suggested_preset, "qwen4-moe")
+        self.assertTrue(rep.has_chat_template)
+        self.assertEqual(rep.n_layer, 4)
+        self.assertEqual(rep.n_embd, H)
+
+        # Heuristic detection still picks qwen4-moe via hyper-connection + linear/self_attn tensors
+        (ckpt / "config.json").write_text(json.dumps({"model_type": "unknown_custom", "num_hidden_layers": 4, "hidden_size": H}))
+        self.assertEqual(inspect_path(ckpt).suggested_preset, "qwen4-moe")
+
+        loaded_tpl = load_chat_template(model_source=ckpt)
+        self.assertEqual(loaded_tpl, qwen4_tpl)
+        cfg = rep.to_project_config()
+        renderer = PromptRenderer(loaded_tpl, cfg.prompts.modes)
+        self.assertTrue(renderer.render("Hi", "chat").endswith("<think></think>"))
+        self.assertTrue(renderer.render("Hi", "think").endswith("<think>"))
+
+        # Writer matching for vLLM / baking / PEFT export hits only the 8 attn+mlp tensors (no MTP, no 3D experts)
+        Q_raw, _ = np.linalg.qr(self.rng.normal(size=(H, 2)))
+        edit = EditSpec(Q=Q_raw.astype(np.float32), scales=np.ones((4, 2), dtype=np.float32), comps=["attn", "mlp"])
+        _, targets = find_bake_targets(ckpt, edit, model_cfg=cfg.model)
+        self.assertEqual(len(targets), 8)
+        self.assertTrue(all(not t[0].startswith("mtp.") for t in targets))
+
+        class _FakeQwen4Model:
+            def named_modules(self):
+                mods = []
+                for il in range(4):
+                    p = f"model.language_model.layers.{il}"
+                    mods.append((f"{p}.self_attn.o_proj" if il % 4 == 3 else f"{p}.linear_attn.out_proj", object()))
+                    mods.append((f"{p}.mlp.shared_expert.down_proj", object()))
+                return mods
+
+        comp_specs = [{"name": c.name, "safetensors_patterns": list(c.safetensors_patterns)} for c in cfg.model.components]
+        vllm_map = _match_vllm_writer_modules(_FakeQwen4Model(), comp_specs, 0, 4)
+        self.assertEqual(len(vllm_map), 8)
+
+        peft_res = export_peft_lora(ckpt, edit, self.root / "qwen4_peft", model_cfg=cfg.model, dtype="bf16")
+        self.assertEqual(peft_res.n_modules, 8)
+
+        reports = bake_safetensors(ckpt, edit, model_cfg=cfg.model)
+        self.assertEqual(len(reports), 8)
+        for rep_t in reports:
+            self.assertLess(rep_t.subspace_left, 0.02)
+
 
 if __name__ == "__main__":
     unittest.main()
