@@ -114,6 +114,7 @@ PRESETS.register("qwen4-moe", ArchPreset(
     components=[
         _std_attn(extra_gguf=[".ssm_out.weight"], label="QSA self_attn o_proj / GatedDeltaNet linear_attn out_proj"),
         _std_mlp(label="shared_expert down_proj"),
+        _std_exp(label="routed experts down_proj"),
     ],
     capture_points_mode="hyper_connection",
     end_think_token="</think>",
@@ -784,6 +785,22 @@ PRESETS.register("ergo", ArchPreset(
     },
 ))
 
+PRESETS.register("minicpm5", ArchPreset(
+    name="minicpm5",
+    arch="minicpm5_moe",
+    description="OpenBMB MiniCPM5 MoE (15B-A2.5B: gated attention, 160 routed experts + 1 shared expert, dense layer 0, BF16/GGUF)",
+    components=[
+        _std_attn(label="gated self_attn o_proj"),
+        _std_mlp(label="shared_experts / layer-0 dense down_proj"),
+        _std_exp(label="routed experts down_proj"),
+    ],
+    end_think_token="</think>",
+    default_modes={
+        "chat": {"template_kwargs": {"enable_thinking": False}},
+        "think": {"template_kwargs": {"enable_thinking": True}},
+    },
+))
+
 ARCH_TO_PRESET: Dict[str, str] = {
     # Llama & standard HF dense/VLM families
     "llama": "llama",
@@ -1019,6 +1036,17 @@ ARCH_TO_PRESET: Dict[str, str] = {
     "ergoforcausallm": "ergo",
     "amazon_ergo": "ergo",
     "amazon-ergo": "ergo",
+    # OpenBMB MiniCPM / MiniCPM5
+    "minicpm": "llama",
+    "minicpm3": "llama",
+    "minicpm4": "llama",
+    "minicpm5": "minicpm5",
+    "minicpm5_moe": "minicpm5",
+    "minicpm5-moe": "minicpm5",
+    "minicpm5moe": "minicpm5",
+    "minicpm5moeforcausallm": "minicpm5",
+    "minicpm5-15b-a2.5b": "minicpm5",
+    "minicpm5_15b_a2_5b": "minicpm5",
 }
 
 

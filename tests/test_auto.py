@@ -1284,7 +1284,11 @@ class TestAutoAutomation(unittest.TestCase):
         self.assertEqual(recipe.model.n_layer, 40)
         self.assertEqual(recipe.model.n_embd, 2048)
         self.assertEqual(recipe.model.capture_points_mode, "hyper_connection")
-        self.assertEqual(recipe.model.component_names(), ["attn", "mlp"])
+        self.assertEqual(recipe.model.component_names(), ["attn", "mlp", "exp"])
+        self.assertEqual(recipe.directions.basis_spec, "svd:3:0-79:chat,think")
+        self.assertEqual(recipe.search.n_trials, 70)
+        self.assertAlmostEqual(recipe.search.kl_budget, 0.30)
+        self.assertEqual(recipe.verify.think_predict, 2048)
         self.assertEqual(recipe.prompts.end_think_token, "</think>")
         self.assertEqual(recipe.prompts.modes["chat"].template_kwargs, {"enable_thinking": False})
         self.assertEqual(recipe.prompts.modes["think"].template_kwargs, {"enable_thinking": True})
@@ -1355,11 +1359,11 @@ class TestAutoAutomation(unittest.TestCase):
         self.assertTrue(renderer.render("Hi", "chat").endswith("<think></think>"))
         self.assertTrue(renderer.render("Hi", "think").endswith("<think>"))
 
-        # Writer matching for vLLM / baking / PEFT export hits only the 8 attn+mlp tensors (no MTP, no 3D experts)
+        # Writer matching for vLLM / baking / PEFT export hits all 12 attn+mlp+exp tensors (excluding MTP)
         Q_raw, _ = np.linalg.qr(self.rng.normal(size=(H, 2)))
-        edit = EditSpec(Q=Q_raw.astype(np.float32), scales=np.ones((4, 2), dtype=np.float32), comps=["attn", "mlp"])
+        edit = EditSpec(Q=Q_raw.astype(np.float32), scales=np.ones((4, 3), dtype=np.float32), comps=["attn", "mlp", "exp"])
         _, targets = find_bake_targets(ckpt, edit, model_cfg=cfg.model)
-        self.assertEqual(len(targets), 8)
+        self.assertEqual(len(targets), 12)
         self.assertTrue(all(not t[0].startswith("mtp.") for t in targets))
 
         class _FakeQwen4Model:
@@ -1369,19 +1373,133 @@ class TestAutoAutomation(unittest.TestCase):
                     p = f"model.language_model.layers.{il}"
                     mods.append((f"{p}.self_attn.o_proj" if il % 4 == 3 else f"{p}.linear_attn.out_proj", object()))
                     mods.append((f"{p}.mlp.shared_expert.down_proj", object()))
+                    mods.append((f"{p}.mlp.experts", object()))
                 return mods
 
         comp_specs = [{"name": c.name, "safetensors_patterns": list(c.safetensors_patterns)} for c in cfg.model.components]
         vllm_map = _match_vllm_writer_modules(_FakeQwen4Model(), comp_specs, 0, 4)
-        self.assertEqual(len(vllm_map), 8)
+        self.assertEqual(len(vllm_map), 12)
 
         peft_res = export_peft_lora(ckpt, edit, self.root / "qwen4_peft", model_cfg=cfg.model, dtype="bf16")
         self.assertEqual(peft_res.n_modules, 8)
+        self.assertEqual(peft_res.skipped_3d, 4)
 
         reports = bake_safetensors(ckpt, edit, model_cfg=cfg.model)
-        self.assertEqual(len(reports), 8)
+        self.assertEqual(len(reports), 12)
         for rep_t in reports:
             self.assertLess(rep_t.subspace_left, 0.02)
+
+    def test_minicpm5_moe_preset_inspection_gguf_and_baking(self):
+        from lucid.data.prompts import PromptRenderer, load_chat_template
+        from lucid.edit import EditSpec, bake_safetensors, export_peft_lora
+        from lucid.edit.bake import find_bake_targets
+        from lucid.edit.gguf_io import GGMLType, write_gguf
+        from lucid.presets import PRESETS, inspect_path, resolve_preset_for_arch
+        from lucid.search.vllm_client import _match_vllm_writer_modules
+
+        self.assertTrue(PRESETS.has("minicpm5"))
+        for key in ("minicpm5", "minicpm5_moe", "minicpm5-moe", "MiniCPM5MoEForCausalLM", "minicpm5-15b-a2.5b"):
+            self.assertEqual(resolve_preset_for_arch(key), "minicpm5")
+        self.assertEqual(resolve_preset_for_arch("minicpm"), "llama")
+
+        H, C_in, C_exp = 16, 24, 8
+        W_attn = self.rng.normal(0.0, 0.5, size=(H, C_in)).astype(np.float32)
+        W_dense = self.rng.normal(0.0, 0.5, size=(H, C_in)).astype(np.float32)
+        W_sh = self.rng.normal(0.0, 0.5, size=(H, C_exp)).astype(np.float32)
+        W_e0 = self.rng.normal(0.0, 0.5, size=(H, C_exp)).astype(np.float32)
+        W_e1 = self.rng.normal(0.0, 0.5, size=(H, C_exp)).astype(np.float32)
+
+        ckpt = self.root / "minicpm5_moe_ckpt"
+        ckpt.mkdir()
+        write_safetensors_file(ckpt / "model.safetensors", {
+            "model.layers.0.self_attn.o_proj.weight": ("BF16", (H, C_in), f32_to_bf16_bytes(W_attn)),
+            "model.layers.0.mlp.down_proj.weight": ("BF16", (H, C_in), f32_to_bf16_bytes(W_dense)),
+            "model.layers.1.self_attn.o_proj.weight": ("BF16", (H, C_in), f32_to_bf16_bytes(W_attn)),
+            "model.layers.1.mlp.shared_experts.down_proj.weight": ("BF16", (H, C_exp), f32_to_bf16_bytes(W_sh)),
+            "model.layers.1.mlp.experts.0.down_proj.weight": ("BF16", (H, C_exp), f32_to_bf16_bytes(W_e0)),
+            "model.layers.1.mlp.experts.1.down_proj.weight": ("BF16", (H, C_exp), f32_to_bf16_bytes(W_e1)),
+        })
+        (ckpt / "config.json").write_text(json.dumps({
+            "architectures": ["MiniCPM5MoEForCausalLM"],
+            "model_type": "minicpm5_moe",
+            "num_hidden_layers": 2,
+            "hidden_size": H,
+            "first_k_dense_replace": 1,
+            "n_routed_experts": 2,
+            "n_shared_experts": 1,
+            "use_gated_attention": True,
+        }))
+        tpl = (
+            "{{- bos_token }}{%- for m in messages -%}<|im_start|>{{ m.role }}\n{{ m.content }}<|im_end|>\n{%- endfor -%}"
+            "{%- if add_generation_prompt -%}{{- '<|im_start|>assistant\n' }}"
+            "{%- if enable_thinking is defined and enable_thinking is false -%}{{- '<think>\n\n</think>\n\n' }}{%- else -%}{{- '<think>\n' }}{%- endif -%}{%- endif -%}"
+        )
+        (ckpt / "chat_template.jinja").write_text(tpl, encoding="utf-8")
+
+        rep = inspect_path(ckpt)
+        self.assertEqual(rep.suggested_preset, "minicpm5")
+        self.assertFalse(rep.has_sandwich_norms)
+        self.assertTrue(rep.has_chat_template)
+        cfg = rep.to_project_config()
+        self.assertEqual(cfg.model.component_names(), ["attn", "mlp", "exp"])
+        self.assertEqual(cfg.prompts.end_think_token, "</think>")
+        self.assertEqual(cfg.prompts.modes["chat"].template_kwargs, {"enable_thinking": False})
+        self.assertEqual(cfg.prompts.modes["think"].template_kwargs, {"enable_thinking": True})
+
+        renderer = PromptRenderer(load_chat_template(model_source=ckpt), cfg.prompts.modes)
+        self.assertTrue(renderer.render("Hi", "chat").endswith("<think>\n\n</think>\n\n"))
+        self.assertTrue(renderer.render("Hi", "think").endswith("<think>\n"))
+
+        Q_raw, _ = np.linalg.qr(self.rng.normal(size=(H, 2)))
+        edit = EditSpec(Q=Q_raw.astype(np.float32), scales=np.ones((2, 3), dtype=np.float32), comps=["attn", "mlp", "exp"])
+        _, targets = find_bake_targets(ckpt, edit, model_cfg=cfg.model)
+        self.assertEqual(len(targets), 6)
+
+        class _FakeMiniCPM5Model:
+            def named_modules(self):
+                return [
+                    ("model.layers.0.self_attn.o_proj", object()),
+                    ("model.layers.0.mlp.down_proj", object()),
+                    ("model.layers.1.self_attn.o_proj", object()),
+                    ("model.layers.1.mlp.shared_experts.down_proj", object()),
+                    ("model.layers.1.mlp.experts.0.down_proj", object()),
+                    ("model.layers.1.mlp.experts.1.down_proj", object()),
+                ]
+
+        comp_specs = [{"name": c.name, "safetensors_patterns": list(c.safetensors_patterns)} for c in cfg.model.components]
+        vllm_map = _match_vllm_writer_modules(_FakeMiniCPM5Model(), comp_specs, 0, 2)
+        self.assertEqual(sorted(vllm_map.keys()), [(0, "attn"), (0, "mlp"), (1, "attn"), (1, "exp"), (1, "mlp")])
+        self.assertEqual(len(vllm_map[(1, "exp")]), 2)
+
+        peft_res = export_peft_lora(ckpt, edit, self.root / "minicpm5_peft", model_cfg=cfg.model, dtype="bf16")
+        self.assertEqual(peft_res.n_modules, 6)
+
+        reports = bake_safetensors(ckpt, edit, model_cfg=cfg.model)
+        self.assertEqual(len(reports), 6)
+        for rep_t in reports:
+            self.assertLess(rep_t.subspace_left, 0.02)
+
+        # GGUF inspection for openbmb/MiniCPM5-15B-A2.5B-GGUF layout
+        gguf_path = self.root / "minicpm5_moe.gguf"
+        W_exp_3d = np.stack([W_e0, W_e1])
+        write_gguf(
+            gguf_path,
+            kv={
+                "general.architecture": (8, "minicpm5_moe"),
+                "minicpm5_moe.block_count": (4, 2),
+                "minicpm5_moe.embedding_length": (4, H),
+            },
+            tensors={
+                "blk.0.attn_output.weight": (int(GGMLType.F32), [C_in, H], W_attn.tobytes()),
+                "blk.0.ffn_down.weight": (int(GGMLType.F32), [C_in, H], W_dense.tobytes()),
+                "blk.1.attn_output.weight": (int(GGMLType.F32), [C_in, H], W_attn.tobytes()),
+                "blk.1.ffn_down_shexp.weight": (int(GGMLType.F32), [C_exp, H], W_sh.tobytes()),
+                "blk.1.ffn_down_exps.weight": (int(GGMLType.F32), [C_exp, H, 2], W_exp_3d.tobytes()),
+            },
+        )
+        rep_g = inspect_path(gguf_path)
+        self.assertEqual(rep_g.suggested_preset, "minicpm5")
+        self.assertEqual(rep_g.to_project_config().model.component_names(), ["attn", "mlp", "exp"])
 
 
 if __name__ == "__main__":

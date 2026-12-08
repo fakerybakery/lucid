@@ -141,6 +141,7 @@ def find_bake_targets(
     patterns = _compile_component_patterns(edit.comps, model_cfg)
 
     targets: List[Tuple[str, int, int, float]] = []
+    present_slots: set[Tuple[int, int]] = set()
     for name in weight_map:
         for ci, pats in enumerate(patterns):
             matched_layer: Optional[int] = None
@@ -149,18 +150,30 @@ def find_bake_targets(
                 if m:
                     matched_layer = int(m.group(1))
                     break
-            if matched_layer is not None and matched_layer < edit.n_layer and edit.scales[matched_layer, ci] != 0:
-                targets.append((name, matched_layer, ci, float(edit.scales[matched_layer, ci])))
+            if matched_layer is not None and matched_layer < edit.n_layer:
+                present_slots.add((matched_layer, ci))
+                if edit.scales[matched_layer, ci] != 0:
+                    targets.append((name, matched_layer, ci, float(edit.scales[matched_layer, ci])))
                 break
 
     if not allow_missing:
         covered = {(il, ci) for _, il, ci, _ in targets}
-        missing = [
-            (il, edit.comps[ci])
-            for il in range(edit.n_layer)
-            for ci in range(edit.n_comps)
-            if edit.scales[il, ci] != 0 and (il, ci) not in covered
-        ]
+        present_comps = {ci for _, ci in present_slots}
+        mlp_ci = edit.comps.index("mlp") if "mlp" in edit.comps else None
+        missing = []
+        for il in range(edit.n_layer):
+            for ci in range(edit.n_comps):
+                if edit.scales[il, ci] == 0 or (il, ci) in covered:
+                    continue
+                # Dense leading/interleaved layers in MoE models have `mlp` but no routed `exp`/`rup`
+                if (
+                    edit.comps[ci] in ("exp", "rup")
+                    and ci in present_comps
+                    and mlp_ci is not None
+                    and (il, mlp_ci) in present_slots
+                ):
+                    continue
+                missing.append((il, edit.comps[ci]))
         if missing:
             raise RuntimeError(f"EditSpec has non-zero strength for layer/component with no matching tensor: {missing}")
 
