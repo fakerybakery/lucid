@@ -801,6 +801,22 @@ PRESETS.register("minicpm5", ArchPreset(
     },
 ))
 
+PRESETS.register("flint", ArchPreset(
+    name="flint",
+    arch="flint",
+    description="Recursive Flint MoE (40B-A2.5B: hybrid SWA/RoPE + full/NoPE attention with learned sinks, 2 dense + 47 MoE layers, BF16/NVFP4/GGUF)",
+    components=[
+        _std_attn(label="SWA/NoPE self_attn o_proj"),
+        _std_mlp(label="shared_expert / layers 0-1 dense down_proj"),
+        _std_exp(label="routed experts down_proj"),
+    ],
+    end_think_token="</think>",
+    default_modes={
+        "chat": {"tail": "<think></think>"},
+        "think": {"tail": "<think>"},
+    },
+))
+
 ARCH_TO_PRESET: Dict[str, str] = {
     # Llama & standard HF dense/VLM families
     "llama": "llama",
@@ -1047,6 +1063,13 @@ ARCH_TO_PRESET: Dict[str, str] = {
     "minicpm5moeforcausallm": "minicpm5",
     "minicpm5-15b-a2.5b": "minicpm5",
     "minicpm5_15b_a2_5b": "minicpm5",
+    # Recursive Flint MoE
+    "flint": "flint",
+    "flint_moe": "flint",
+    "flint-moe": "flint",
+    "flintforcausallm": "flint",
+    "flint-v1": "flint",
+    "flint-v1.1": "flint",
 }
 
 
@@ -1353,6 +1376,7 @@ def inspect_safetensors_dir(model_dir: str | Path) -> InspectionReport:
 
     has_mova_v_experts = False
     has_hyper_connections = False
+    has_softmax_offset = False
     for name in weight_map:
         if name.startswith("mtp."):
             continue
@@ -1371,6 +1395,8 @@ def inspect_safetensors_dir(model_dir: str | Path) -> InspectionReport:
             has_mova_v_experts = True
         if ".attn_hyper_connection." in name or ".mlp_hyper_connection." in name:
             has_hyper_connections = True
+        if name.endswith(".self_attn.softmax_offset"):
+            has_softmax_offset = True
 
         m_layer = re.search(r"(?:^|\.)(?:layers|h)\.(\d+)\.", name)
         if m_layer:
@@ -1432,6 +1458,8 @@ def inspect_safetensors_dir(model_dir: str | Path) -> InspectionReport:
             suggested = "hy_v4_flash"
         elif has_hyper_connections and any(".linear_attn.out_proj." in s or ".self_attn.o_proj." in s for s in detected.get("attn", [])):
             suggested = "qwen4-moe"
+        elif has_softmax_offset:
+            suggested = "flint"
         elif any("w2_weight" in s for s in detected.get("exp", [])):
             suggested = "inkling2_loop"
         elif any("wo_b" in s for s in detected.get("attn", [])):

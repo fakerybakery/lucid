@@ -64,6 +64,7 @@ Presets supply writer tensor patterns (GGUF and safetensors), post-norm gain rul
 | `k2-horizon` | IFM K2-Horizon / Jais-3 MoVA | `attn`, `mlp` | Dense, MoE, and MoVA attention (`self_attn.o_proj`, `shared_experts.down_proj`, `</ifm\|think>`, `reasoning_effort`) |
 | `ergo` | Amazon FMR Ergo MoE | `attn`, `mlp` | Sandwich post-norms + gated residual gains, layer-0 dense `feed_forward.down` + transposed `shared_down_proj`, `<ctrl2>` thinking |
 | `minicpm5` | OpenBMB MiniCPM5 MoE (15B-A2.5B) | `attn`, `mlp`, `exp` | Gated attention `self_attn.o_proj`, layer-0 dense + `shared_experts.down_proj` + 160 routed experts (`exp`), `enable_thinking` modes |
+| `flint` | Recursive Flint MoE (Flint 1.1 40B-A2.5B) | `attn`, `mlp`, `exp` | Hybrid SWA/RoPE + full/NoPE attention with learned `softmax_offset` sinks, 2 dense + 47 MoE layers, BF16/NVFP4/GGUF, `<think>` tails |
 | `bailingmoe3` | KDA/MLA hybrid MoE | `attn`, `mlp`, `exp` | Supports 512 routed experts (`down_proj`) |
 | `inkling2_loop` | Looped MoE (NVFP4/MXFP8) | `attn`, `exp` | `<\|content_text\|>` delimiter, special tokens, generation tails |
 | `hy_v4_flash` | Sandwich-norm MoE | `attn`, `mlp`, `rup` | Post-norm gain correction (`use_post_norm_gains = true`) |

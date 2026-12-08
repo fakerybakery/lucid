@@ -340,14 +340,18 @@ def bake_safetensors(
                     f, hdr, base = _fh(weight_map[name])
                     wi = hdr[name]
                     si = hdr[name + "_scale"]
-                    ai = hdr[name + "_amax"]
-                    di = hdr[name + "_outer_scale_denominator"]
 
                     packed = np.frombuffer(read_tensor_bytes(f, base, wi), dtype=np.uint8).reshape(wi["shape"])
                     sc = np.frombuffer(read_tensor_bytes(f, base, si), dtype=np.uint8).reshape(si["shape"])
-                    amax = _decode_float_tensor(read_tensor_bytes(f, base, ai), ai["dtype"], ai["shape"])
-                    denom = _decode_float_tensor(read_tensor_bytes(f, base, di), di["dtype"], di["shape"])
-                    g = (amax / denom).reshape(-1).astype(np.float32)
+                    if (name + "_scale_2") in hdr:
+                        s2i = hdr[name + "_scale_2"]
+                        g = _decode_float_tensor(read_tensor_bytes(f, base, s2i), s2i["dtype"], s2i["shape"]).reshape(-1).astype(np.float32)
+                    else:
+                        ai = hdr[name + "_amax"]
+                        di = hdr[name + "_outer_scale_denominator"]
+                        amax = _decode_float_tensor(read_tensor_bytes(f, base, ai), ai["dtype"], ai["shape"])
+                        denom = _decode_float_tensor(read_tensor_bytes(f, base, di), di["dtype"], di["shape"])
+                        g = (amax / denom).reshape(-1).astype(np.float32)
 
                     W = dequant_nvfp4(packed, sc, g)
                     if W.shape[-2] != Qg.shape[0]:

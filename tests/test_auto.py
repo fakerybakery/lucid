@@ -1501,6 +1501,142 @@ class TestAutoAutomation(unittest.TestCase):
         self.assertEqual(rep_g.suggested_preset, "minicpm5")
         self.assertEqual(rep_g.to_project_config().model.component_names(), ["attn", "mlp", "exp"])
 
+    def test_flint_preset_inspection_nvfp4_gguf_and_baking(self):
+        from lucid.data.prompts import PromptRenderer, load_chat_template
+        from lucid.edit import EditSpec, bake_safetensors, export_peft_lora
+        from lucid.edit.bake import find_bake_targets
+        from lucid.edit.dtypes import E2M1_GRID, dequant_nvfp4, nvfp4_unit, pack_nvfp4_from_grid
+        from lucid.edit.gguf_io import GGMLType, write_gguf
+        from lucid.presets import PRESETS, inspect_path, resolve_preset_for_arch
+        from lucid.search.vllm_client import _match_vllm_writer_modules
+
+        self.assertTrue(PRESETS.has("flint"))
+        for key in ("flint", "flint_moe", "flint-moe", "FlintForCausalLM", "flint-v1.1"):
+            self.assertEqual(resolve_preset_for_arch(key), "flint")
+
+        # 3 layers: layers 0-1 dense (mlp_only_layers=[0,1]), layer 2 MoE (shared_expert + routed experts)
+        H, C_in, C_exp = 16, 32, 16
+        W_attn = self.rng.normal(0.0, 0.5, size=(H, C_in)).astype(np.float32)
+        W_dense = self.rng.normal(0.0, 0.5, size=(H, C_in)).astype(np.float32)
+        W_sh = self.rng.normal(0.0, 0.5, size=(H, C_exp)).astype(np.float32)
+        W_e0 = self.rng.normal(0.0, 0.5, size=(H, C_exp)).astype(np.float32)
+        W_e1 = self.rng.normal(0.0, 0.5, size=(H, C_exp)).astype(np.float32)
+        sinks = np.zeros((4,), dtype=np.float32)
+
+        ckpt = self.root / "flint_bf16_ckpt"
+        ckpt.mkdir()
+        write_safetensors_file(ckpt / "model.safetensors", {
+            "model.layers.0.self_attn.o_proj.weight": ("BF16", (H, C_in), f32_to_bf16_bytes(W_attn)),
+            "model.layers.0.self_attn.softmax_offset": ("F32", (4,), sinks.tobytes()),
+            "model.layers.0.mlp.down_proj.weight": ("BF16", (H, C_in), f32_to_bf16_bytes(W_dense)),
+            "model.layers.1.self_attn.o_proj.weight": ("BF16", (H, C_in), f32_to_bf16_bytes(W_attn)),
+            "model.layers.1.self_attn.softmax_offset": ("F32", (4,), sinks.tobytes()),
+            "model.layers.1.mlp.down_proj.weight": ("BF16", (H, C_in), f32_to_bf16_bytes(W_dense)),
+            "model.layers.2.self_attn.o_proj.weight": ("BF16", (H, C_in), f32_to_bf16_bytes(W_attn)),
+            "model.layers.2.self_attn.softmax_offset": ("F32", (4,), sinks.tobytes()),
+            "model.layers.2.mlp.shared_expert.down_proj.weight": ("BF16", (H, C_exp), f32_to_bf16_bytes(W_sh)),
+            "model.layers.2.mlp.experts.0.down_proj.weight": ("BF16", (H, C_exp), f32_to_bf16_bytes(W_e0)),
+            "model.layers.2.mlp.experts.1.down_proj.weight": ("BF16", (H, C_exp), f32_to_bf16_bytes(W_e1)),
+        })
+        (ckpt / "config.json").write_text(json.dumps({
+            "architectures": ["FlintForCausalLM"],
+            "model_type": "flint",
+            "num_hidden_layers": 3,
+            "hidden_size": H,
+            "mlp_only_layers": [0, 1],
+            "num_experts": 2,
+            "num_experts_per_tok": 2,
+            "shared_expert_intermediate_size": C_exp,
+            "softmax_type": "learnable",
+        }))
+        tpl = (
+            "{%- for m in messages -%}<|{{ m.role }}|>{{ m.content }}{%- endfor -%}"
+            "{%- if add_generation_prompt -%}<|assistant|>{%- endif -%}"
+        )
+        (ckpt / "chat_template.jinja").write_text(tpl, encoding="utf-8")
+
+        rep = inspect_path(ckpt)
+        self.assertEqual(rep.suggested_preset, "flint")
+        self.assertFalse(rep.has_sandwich_norms)
+        self.assertTrue(rep.has_chat_template)
+
+        # Heuristic detection via self_attn.softmax_offset
+        (ckpt / "config.json").write_text(json.dumps({"model_type": "unknown_custom", "num_hidden_layers": 3, "hidden_size": H}))
+        self.assertEqual(inspect_path(ckpt).suggested_preset, "flint")
+
+        cfg = rep.to_project_config()
+        self.assertEqual(cfg.model.component_names(), ["attn", "mlp", "exp"])
+        self.assertEqual(cfg.prompts.end_think_token, "</think>")
+        renderer = PromptRenderer(load_chat_template(model_source=ckpt), cfg.prompts.modes)
+        self.assertTrue(renderer.render("Hi", "chat").endswith("<|assistant|><think></think>"))
+        self.assertTrue(renderer.render("Hi", "think").endswith("<|assistant|><think>"))
+
+        Q_raw, _ = np.linalg.qr(self.rng.normal(size=(H, 2)))
+        edit = EditSpec(Q=Q_raw.astype(np.float32), scales=np.ones((3, 3), dtype=np.float32), comps=["attn", "mlp", "exp"])
+        _, targets = find_bake_targets(ckpt, edit, model_cfg=cfg.model)
+        self.assertEqual(len(targets), 8)
+
+        class _FakeFlintModel:
+            def named_modules(self):
+                return [
+                    ("model.layers.0.self_attn.o_proj", object()),
+                    ("model.layers.0.mlp.down_proj", object()),
+                    ("model.layers.1.self_attn.o_proj", object()),
+                    ("model.layers.1.mlp.down_proj", object()),
+                    ("model.layers.2.self_attn.o_proj", object()),
+                    ("model.layers.2.mlp.shared_expert.down_proj", object()),
+                    ("model.layers.2.mlp.experts.0.down_proj", object()),
+                    ("model.layers.2.mlp.experts.1.down_proj", object()),
+                ]
+
+        comp_specs = [{"name": c.name, "safetensors_patterns": list(c.safetensors_patterns)} for c in cfg.model.components]
+        vllm_map = _match_vllm_writer_modules(_FakeFlintModel(), comp_specs, 0, 3)
+        self.assertEqual(len(vllm_map[(2, "exp")]), 2)
+
+        peft_res = export_peft_lora(ckpt, edit, self.root / "flint_peft", model_cfg=cfg.model, dtype="bf16")
+        self.assertEqual(peft_res.n_modules, 8)
+
+        reports = bake_safetensors(ckpt, edit, model_cfg=cfg.model)
+        self.assertEqual(len(reports), 8)
+        for rep_t in reports:
+            self.assertLess(rep_t.subspace_left, 0.02)
+
+        # ModelOpt NVFP4 with weight_scale_2 (RecursiveSI/flint-v1.1-nvfp4 layout)
+        nv_dir = self.root / "flint_nvfp4"
+        nv_dir.mkdir()
+        sc_u8 = np.full((H, C_in // 16), 0x38, dtype=np.uint8)  # E4M3 1.0
+        g_s2 = np.array(0.25, dtype=np.float32)
+        u_nv = nvfp4_unit(sc_u8, g_s2, (H, C_in))
+        packed_nv = pack_nvfp4_from_grid(np.clip(W_attn, -1.5, 1.5), u_nv)
+        self.assertEqual(dequant_nvfp4(packed_nv, sc_u8, g_s2).shape, (H, C_in))
+        write_safetensors_file(nv_dir / "model.safetensors", {
+            "model.layers.0.self_attn.o_proj.weight": ("U8", (H, C_in // 2), packed_nv.tobytes()),
+            "model.layers.0.self_attn.o_proj.weight_scale": ("F8_E4M3", (H, C_in // 16), sc_u8.tobytes()),
+            "model.layers.0.self_attn.o_proj.weight_scale_2": ("F32", (), g_s2.tobytes()),
+        })
+        nv_edit = EditSpec(Q=Q_raw.astype(np.float32), scales=np.ones((1, 1), dtype=np.float32), comps=["attn"])
+        nv_reports = bake_safetensors(nv_dir, nv_edit, model_cfg=cfg.model)
+        self.assertEqual(len(nv_reports), 1)
+        self.assertEqual(nv_reports[0].format_desc, "nvfp4")
+        self.assertLess(nv_reports[0].subspace_left, 0.08)
+
+        # GGUF inspection for unsloth/flint-v1.1-GGUF layout
+        gguf_path = self.root / "flint.gguf"
+        write_gguf(
+            gguf_path,
+            kv={"general.architecture": (8, "flint"), "flint.block_count": (4, 3), "flint.embedding_length": (4, H)},
+            tensors={
+                "blk.0.attn_output.weight": (int(GGMLType.F32), [C_in, H], W_attn.tobytes()),
+                "blk.0.ffn_down.weight": (int(GGMLType.F32), [C_in, H], W_dense.tobytes()),
+                "blk.2.attn_output.weight": (int(GGMLType.F32), [C_in, H], W_attn.tobytes()),
+                "blk.2.ffn_down_shexp.weight": (int(GGMLType.F32), [C_exp, H], W_sh.tobytes()),
+                "blk.2.ffn_down_exps.weight": (int(GGMLType.F32), [C_exp, H, 2], np.stack([W_e0, W_e1]).tobytes()),
+            },
+        )
+        rep_g = inspect_path(gguf_path)
+        self.assertEqual(rep_g.suggested_preset, "flint")
+        self.assertEqual(rep_g.to_project_config().model.component_names(), ["attn", "mlp", "exp"])
+
 
 if __name__ == "__main__":
     unittest.main()
