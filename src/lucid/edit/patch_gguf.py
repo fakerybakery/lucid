@@ -306,22 +306,65 @@ def codebook_requant(
 # ---- libggml ctypes fallback for non-codebook ggml types ----
 
 class _GGMLQuantizer:
-    def __init__(self, lib_dir: str | Path) -> None:
-        ext = ".dylib" if sys.platform == "darwin" else ".so"
-        libs: Dict[str, ctypes.CDLL] = {}
+def __init__(self, lib_dir: str | Path) -> None:
+    libs: Dict[str, ctypes.CDLL] = {}
+
+    if sys.platform == "win32":
+        # Keep DLL search-directory handles alive for Windows.
+        self._dll_dirs = []
+
         for root, _, _ in os.walk(lib_dir):
-            for so in ("libggml-base", "libggml-cpu", "libggml"):
-                p = os.path.join(root, so + ext)
-                if so not in libs and os.path.exists(p):
-                    libs[so] = ctypes.CDLL(p, mode=ctypes.RTLD_GLOBAL)
-        if not libs:
-            raise FileNotFoundError(f"No libggml{ext} found under {lib_dir}")
-        self._lib = next(l for l in libs.values() if hasattr(l, "ggml_quantize_chunk"))
-        self._lib.ggml_quantize_chunk.restype = ctypes.c_size_t
-        self._lib.ggml_quantize_chunk.argtypes = [
-            ctypes.c_int, ctypes.POINTER(ctypes.c_float), ctypes.c_void_p,
-            ctypes.c_int64, ctypes.c_int64, ctypes.c_int64, ctypes.POINTER(ctypes.c_float),
-        ]
+            try:
+                self._dll_dirs.append(os.add_dll_directory(root))
+            except OSError:
+                pass
+
+            for name in ("ggml-base", "ggml"):
+                dll_name = name + ".dll"
+                p = os.path.join(root, dll_name)
+
+                if name not in libs and os.path.exists(p):
+                    libs[name] = ctypes.CDLL(p)
+
+    else:
+        ext = ".dylib" if sys.platform == "darwin" else ".so"
+
+        for root, _, _ in os.walk(lib_dir):
+            for name in ("libggml-base", "libggml-cpu", "libggml"):
+                p = os.path.join(root, name + ext)
+
+                if name not in libs and os.path.exists(p):
+                    libs[name] = ctypes.CDLL(
+                        p, mode=ctypes.RTLD_GLOBAL
+                    )
+
+    if not libs:
+        raise FileNotFoundError(
+            f"No usable GGML library found under {lib_dir}"
+        )
+
+    self._lib = next(
+        (lib for lib in libs.values()
+         if hasattr(lib, "ggml_quantize_chunk")),
+        None,
+    )
+
+    if self._lib is None:
+        raise RuntimeError(
+            "Loaded GGML libraries, but none exports "
+            "ggml_quantize_chunk"
+        )
+
+    self._lib.ggml_quantize_chunk.restype = ctypes.c_size_t
+    self._lib.ggml_quantize_chunk.argtypes = [
+        ctypes.c_int,
+        ctypes.POINTER(ctypes.c_float),
+        ctypes.c_void_p,
+        ctypes.c_int64,
+        ctypes.c_int64,
+        ctypes.c_int64,
+        ctypes.POINTER(ctypes.c_float),
+    ]
 
     def quantize(self, W: np.ndarray, qtype: int, nbytes: int) -> bytes:
         src = np.ascontiguousarray(W, dtype=np.float32)
