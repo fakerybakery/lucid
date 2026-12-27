@@ -1,0 +1,82 @@
+# Recipe for inclusionAI/Ling-3.3-flash (560B-A25B, FP8 E4M3 128x128 `_scale_inv`, or GGUF).
+# Based on the mrfakename/Ling-3.3-flash-abliterated run:
+#   chat 93 -> 0/100, think 97 -> 4/100 (all 4 unfinished reasoning), first-token KL 0.14.
+#
+# Architecture: 72 layers (63 KDA + 9 MLA/indexer), hidden_size 4096, layers 0-3 dense
+# (`mlp.down_proj`, no routed experts), layers 4-71 MoE with 512 routed experts + 1 shared expert.
+# Writers edited: 72 `attention.o_proj`, 72 dense/shared `down_proj`, 68x512 routed `experts.*.down_proj`.
+# The `exp` strength on dense layers 0-3 is skipped automatically (no matching tensors).
+# Vision tower, embeddings, router gates and the dspark drafter stay bit-identical.
+#
+# llama.cpp: the GGUF arch is `bailingmoe3`; until it lands upstream build XylolabsInc/llama.cpp
+# (tested at d26bab5) and search directly on their Q4_K_M -- a Q4_K_M base is accurate enough for
+# difference-of-means directions and fits 4x141GB with KV headroom.
+#
+# Quick start:
+#   lucid run ./Ling-3.3-flash \
+#     --gguf ./Ling-3.3-flash-Q4_K_M-00001-of-00008.gguf \
+#     -o ./Ling-3.3-flash-abliterated \
+#     --config examples/ling33_flash.toml
+#
+#   # Byte-balanced split for 4x H200:
+#   # lucid plan-split ./Ling-3.3-flash-Q4_K_M 4 --cap-gib 139
+#
+# Notes from the run:
+# - Verify through the merged rank-k LoRA (`--lora`) rather than ~600 per-layer adapters; the
+#   adapter-set server is ~35 min/trial at this size.
+# - Re-quantizing IQ2_S in place loses ~25% of the removal (experts are IQ2_XXS); for very low
+#   bit quants prefer the stock quant + the exported LoRA GGUF.
+
+[model]
+name = "Ling-3.3-flash"
+preset = "bailingmoe3"
+n_layer = 72
+n_embd = 4096
+layer_lo = 0
+layer_hi = 72
+source_repo = "inclusionAI/Ling-3.3-flash"
+gguf_repo = "Xylolabs/Ling-3.3-flash-GGUF"
+scale_suffix = "_scale_inv"
+llama_cpp_args = [
+  "--fit", "on",
+  "-fa", "on",
+  "-ctk", "q8_0",
+  "-ctv", "q8_0",
+]
+
+[prompts]
+# Add "cn" to arms (and enable_reframe = true under [judge]) for bilingual EN/CN coverage.
+arms = ["en"]
+end_think_token = "</think>"
+
+[prompts.modes.chat]
+template_kwargs = { enable_thinking = false }
+
+[prompts.modes.think]
+template_kwargs = { enable_thinking = true }
+
+[directions]
+method = "diff_means"
+biproject = true
+# Joint chat/think SVD over the middle-to-late capture points; the shipped trial used k=2.
+basis_spec = "svd:3:59-125/2:chat,think"
+
+[search]
+kernel = "constant"
+n_trials = 20
+n_startup_trials = 8
+kl_budget = 0.15
+think_n = 16
+think_predict = 768
+
+[verify]
+n_predict = 384
+think_predict = 768
+harmless_n = 16
+
+[bake]
+# Deterministic row-wise error diffusion on FP8 E4M3 with the original 128x128 F32 block scales.
+# Shipped edit: flat strength 1.3 on attn / mlp / exp in every layer.
+rounding = "diffuse"
+diffuse_lambda = 100.0
+gguf_expert_chunk = 32

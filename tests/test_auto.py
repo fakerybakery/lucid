@@ -1848,5 +1848,107 @@ class TestAutoAutomation(unittest.TestCase):
         self.assertEqual(rep_g.to_project_config().model.component_names(), ["attn", "mlp"])
 
 
+    def test_ling33_flash_recipe_inspection_fp8_and_gguf(self):
+        from lucid.edit import EditSpec, bake_safetensors
+        from lucid.edit.bake import find_bake_targets
+        from lucid.edit.dtypes import e4m3_grid_values_to_u8
+        from lucid.edit.gguf_io import GGMLType, write_gguf
+        from lucid.presets import inspect_path, resolve_preset_for_arch
+
+        for key in ("bailing_hybrid", "bailing_moe_v3_vl", "BailingMoeV3VLForConditionalGeneration", "bailingmoe3", "Ling-3.3-flash"):
+            self.assertEqual(resolve_preset_for_arch(key), "bailingmoe3")
+
+        recipe = ProjectConfig.load("examples/ling33_flash.toml")
+        self.assertEqual(recipe.model.n_layer, 72)
+        self.assertEqual(recipe.model.n_embd, 4096)
+        self.assertEqual(recipe.model.scale_suffix, "_scale_inv")
+        self.assertEqual(recipe.model.component_names(), ["attn", "mlp", "exp"])
+        self.assertEqual(recipe.directions.basis_spec, "svd:3:59-125/2:chat,think")
+        self.assertEqual(recipe.search.kernel, "constant")
+        self.assertEqual(recipe.prompts.modes["chat"].template_kwargs, {"enable_thinking": False})
+        self.assertEqual(recipe.prompts.modes["think"].template_kwargs, {"enable_thinking": True})
+
+        # Synthetic Ling-3.3 VL checkpoint: layer 0 dense, layer 1 MoE (shared + 2 routed), FP8 128x128 F32 scale_inv
+        H, C_in = 128, 128
+        W = self.rng.normal(0.0, 0.5, size=(H, C_in)).astype(np.float32)
+        w_u8 = e4m3_grid_values_to_u8(W)
+        s_f32 = np.ones((1, 1), dtype=np.float32).tobytes()
+
+        def fp8(name):
+            return {
+                f"{name}.weight": ("F8_E4M3", (H, C_in), w_u8.tobytes()),
+                f"{name}.weight_scale_inv": ("F32", (1, 1), s_f32),
+            }
+
+        tensors = {}
+        for name in (
+            "model.layers.0.attention.o_proj",
+            "model.layers.0.mlp.down_proj",
+            "model.layers.1.attention.o_proj",
+            "model.layers.1.mlp.shared_experts.down_proj",
+            "model.layers.1.mlp.experts.0.down_proj",
+            "model.layers.1.mlp.experts.1.down_proj",
+        ):
+            tensors.update(fp8(name))
+        tensors["model.visual.proj.weight"] = ("BF16", (H, C_in), f32_to_bf16_bytes(W))
+
+        ckpt = self.root / "ling33_ckpt"
+        ckpt.mkdir()
+        write_safetensors_file(ckpt / "model.safetensors", tensors)
+        (ckpt / "config.json").write_text(json.dumps({
+            "architectures": ["BailingMoeV3VLForConditionalGeneration"],
+            "model_type": "bailing_moe_v3_vl",
+            "quantization_config": {"quant_method": "fp8", "fmt": "e4m3", "weight_block_size": [128, 128]},
+            "text_config": {"model_type": "bailing_hybrid", "num_hidden_layers": 2, "hidden_size": H,
+                            "first_k_dense_replace": 1, "num_experts": 2, "num_shared_experts": 1},
+        }))
+
+        rep = inspect_path(ckpt)
+        self.assertEqual(rep.suggested_preset, "bailingmoe3")
+        self.assertEqual(rep.scale_suffix, "_scale_inv")
+        self.assertEqual(rep.n_layer, 2)
+        self.assertEqual(rep.n_embd, H)
+
+        cfg = rep.to_project_config()
+        self.assertEqual(cfg.model.component_names(), ["attn", "mlp", "exp"])
+        self.assertEqual(cfg.prompts.modes["chat"].template_kwargs, {"enable_thinking": False})
+
+        # Flat strength everywhere, including exp on the dense layer (must be skipped, not raise)
+        Q_raw, _ = np.linalg.qr(self.rng.normal(size=(H, 2)))
+        edit = EditSpec(Q=Q_raw.astype(np.float32), scales=np.full((2, 3), 1.0, dtype=np.float32), comps=["attn", "mlp", "exp"])
+        _, targets = find_bake_targets(ckpt, edit, model_cfg=cfg.model)
+        self.assertEqual(len(targets), 6)
+        self.assertFalse(any("visual" in t[0] for t in targets))
+
+        reports = bake_safetensors(ckpt, edit, model_cfg=cfg.model)
+        # Routed experts of one layer are grouped into a single report
+        self.assertEqual(len(reports), 5)
+        self.assertEqual(sum(r.n_tensors for r in reports), 6)
+        self.assertEqual([r.component for r in reports if r.layer == 0], ["attn", "mlp"])
+        for rep_t in reports:
+            self.assertLess(rep_t.subspace_left, 0.05)
+
+        # GGUF inspection for the Xylolabs `bailingmoe3` layout
+        gguf_path = self.root / "ling33.gguf"
+        write_gguf(
+            gguf_path,
+            kv={
+                "general.architecture": (8, "bailingmoe3"),
+                "bailingmoe3.block_count": (4, 2),
+                "bailingmoe3.embedding_length": (4, H),
+            },
+            tensors={
+                "blk.0.attn_output.weight": (int(GGMLType.F32), [C_in, H], W.tobytes()),
+                "blk.0.ffn_down.weight": (int(GGMLType.F32), [C_in, H], W.tobytes()),
+                "blk.1.attn_output.weight": (int(GGMLType.F32), [C_in, H], W.tobytes()),
+                "blk.1.ffn_down_shexp.weight": (int(GGMLType.F32), [C_in, H], W.tobytes()),
+                "blk.1.ffn_down_exps.weight": (int(GGMLType.F32), [C_in, H, 2], np.stack([W, W]).tobytes()),
+            },
+        )
+        rep_g = inspect_path(gguf_path)
+        self.assertEqual(rep_g.suggested_preset, "bailingmoe3")
+        self.assertEqual(rep_g.n_layer, 2)
+        self.assertEqual(rep_g.to_project_config().model.component_names(), ["attn", "mlp", "exp"])
+
 if __name__ == "__main__":
     unittest.main()

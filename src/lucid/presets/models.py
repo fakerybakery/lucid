@@ -224,7 +224,7 @@ PRESETS.register("glm5-next", ArchPreset(
 PRESETS.register("bailingmoe3", ArchPreset(
     name="bailingmoe3",
     arch="bailingmoe3",
-    description="Ling-3.1 / Ling-3.2-air KDA/MLA hybrid MoE (FP8, optional routed experts)",
+    description="Ling-3.1 / Ling-3.2-air / Ling-3.3-flash KDA/MLA hybrid MoE (FP8, 512 routed experts, leading dense layers)",
     components=[
         _std_attn(label="KDA o_proj / MLA dense"),
         _std_mlp(label="shared / dense down_proj"),
@@ -1110,6 +1110,15 @@ ARCH_TO_PRESET: Dict[str, str] = {
     "nanbeigeforcausallm": "nanbeige",
     "nanbeige4.3-3b": "nanbeige",
     "nanbeige4_3_3b": "nanbeige",
+    # inclusionAI Ling-3.x (bailingmoe3 in llama.cpp)
+    "bailing_hybrid": "bailingmoe3",
+    "bailing_moe_v3": "bailingmoe3",
+    "bailing_moe_v3_3": "bailingmoe3",
+    "bailing_moe_v3_vl": "bailingmoe3",
+    "bailingmoev3forcausallm": "bailingmoe3",
+    "bailingmoev3vlforconditionalgeneration": "bailingmoe3",
+    "ling-3.3-flash": "bailingmoe3",
+    "ling3.3": "bailingmoe3",
 }
 
 
