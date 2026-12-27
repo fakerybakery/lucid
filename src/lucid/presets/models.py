@@ -297,12 +297,14 @@ PRESETS.register("hy_v4_flash", ArchPreset(
     components=[
         _std_attn(
             post_norm_gguf=".post_attention_norm.weight",
-            post_norm_st=r"^model\.layers\.(\d+)\.post_attention_layernorm\.weight$",
+            # HF `post_attention_layernorm` is the pre-FFN norm on Hy4; the attention output norm is `post_proj_norm`
+            post_norm_st=r"^model\.layers\.(\d+)\.self_attn\.post_proj_norm\.weight$",
             label="attn o_proj (gain-corrected)",
         ),
         _std_mlp(
             post_norm_gguf=".post_ffw_norm.weight",
-            post_norm_st=r"^model\.layers\.(\d+)\.post_feedforward_layernorm\.weight$",
+            # MoE layers: `combine_output_norm`; dense layer 0: `post_fc2_norm`
+            post_norm_st=r"^model\.layers\.(\d+)\.mlp\.(?:combine_output_norm|post_fc2_norm)\.weight$",
             label="shared/dense down_proj (gain-corrected)",
         ),
         {
@@ -311,10 +313,11 @@ PRESETS.register("hy_v4_flash", ArchPreset(
             "gguf_suffixes": [".ffn_routed_up.weight"],
             "safetensors_patterns": [r"^model\.(?:language_model\.)?layers\.(\d+)\.mlp\.routed_expert_up_proj\.weight$"],
             "post_norm_gguf_suffix": ".post_ffw_norm.weight",
-            "post_norm_safetensors_pattern": r"^model\.layers\.(\d+)\.post_feedforward_layernorm\.weight$",
+            "post_norm_safetensors_pattern": r"^model\.layers\.(\d+)\.mlp\.(?:combine_output_norm|post_fc2_norm)\.weight$",
         },
     ],
     use_post_norm_gains=True,
+    end_think_token="</think:opensource>",
     default_modes={
         "chat": {"template_kwargs": {"reasoning_effort": "no_think"}},
         "think": {"template_kwargs": {"reasoning_effort": "high"}},
@@ -902,6 +905,9 @@ ARCH_TO_PRESET: Dict[str, str] = {
     "qwen38max": "qwen38-max",
     "qwen38moe": "qwen38-max",
     "qwen4exp": "qwen4exp",
+    "qwen4_exp": "qwen4exp",
+    "qwen4_exp_text": "qwen4exp",
+    "qwen4expforconditionalgeneration": "qwen4exp",
     "qwen3_8_flash_next": "qwen4exp",
     "qwen38_flash_next": "qwen4exp",
     "qwen38-flash-next": "qwen4exp",
@@ -969,6 +975,8 @@ ARCH_TO_PRESET: Dict[str, str] = {
     "chatglm": "glm4",
     "glm5-next": "glm5-next",
     "glm5_next": "glm5-next",
+    "glm5_next_text": "glm5-next",
+    "glm5nextforconditionalgeneration": "glm5-next",
     "glm53_flash": "glm5-next",
     # Mistral & Mixtral
     "mixtral": "mixtral",
@@ -1119,6 +1127,10 @@ ARCH_TO_PRESET: Dict[str, str] = {
     "bailingmoev3vlforconditionalgeneration": "bailingmoe3",
     "ling-3.3-flash": "bailingmoe3",
     "ling3.3": "bailingmoe3",
+    # Inkling-2 looped MoE / Hy4-flash
+    "inkling2_loop_text": "inkling2_loop",
+    "inkling2loopforconditionalgeneration": "inkling2_loop",
+    "hyv4flashforconditionalgeneration": "hy_v4_flash",
 }
 
 
@@ -1444,9 +1456,9 @@ def inspect_safetensors_dir(model_dir: str | Path) -> InspectionReport:
         elif name.endswith(".scale") and scale_suffix is None and (name[:-6] + ".weight") in weight_map:
             scale_suffix = ".scale"
 
-        if "post_attention_layernorm" in name or "post_self_attn_layernorm" in name or "post_attention_norm" in name:
+        if "post_attention_layernorm" in name or "post_self_attn_layernorm" in name or "post_attention_norm" in name or name.endswith(".self_attn.post_proj_norm.weight"):
             has_post_attn = True
-        if "post_feedforward_layernorm" in name or "post_mlp_layernorm" in name or "post_ffn_norm" in name:
+        if "post_feedforward_layernorm" in name or "post_mlp_layernorm" in name or "post_ffn_norm" in name or name.endswith(".mlp.combine_output_norm.weight"):
             has_post_ffw = True
         if ".self_attn.v_experts." in name or ".self_attn.v_router." in name:
             has_mova_v_experts = True

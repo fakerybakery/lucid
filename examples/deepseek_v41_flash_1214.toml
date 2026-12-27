@@ -1,7 +1,10 @@
 # Recipe for DeepSeek-V4.1-Flash-1214 (FP8 UE8M0 32x32 + FP4 experts, or GGUF).
-# Based on the mrfakename/DeepSeek-V4.1-Flash-1017-abliterated run (chat 97 -> 4/100, KL 0.067)
-# updated for the 1214 checkpoint (`deepseek_v41`, mainline llama.cpp `deepseek41` with built-in
-# `hc_attn_pre` / `hc_ffn_pre` capture hooks and `attn_output_b` LoRA routing).
+# Based on the mrfakename/DeepSeek-V4.1-Flash-1214-abliterated run:
+#   chat 99 -> 3/100, think 96 -> 1/100, first-token KL 0.052.
+# Shipped edit: k=2, flat strength 1.6 on attn + shared experts in all 40 layers.
+#
+# llama.cpp: mainline `deepseek41` (tested at 330962f) needs no patch; it has the `hc_attn_pre` /
+# `hc_ffn_pre` capture hooks and routes `attn_output_b` through LoRA.
 #
 # Architecture: 40 main layers (plus 3 DSpark/MTP layers 40-42 left untouched), hidden_size 5120,
 # 4-stream hyper-connections, Engram tables (layers 1, 14), 384 FP4 routed experts + 1 FP8 shared
@@ -12,7 +15,7 @@
 # Quick start:
 #   # llama.cpp search on Q8_0 GGUF + native FP8 UE8M0 error-diffusion bake into HF checkpoint:
 #   lucid run ./DeepSeek-V4.1-Flash-1214 \
-#     --gguf ./DeepSeek-V4.1-Flash-1214-Q8_0-00001-of-00005.gguf \
+#     --gguf ./DeepSeek-V4.1-Flash-1214-Q8_0-00001-of-00009.gguf \
 #     -o ./DeepSeek-V4.1-Flash-1214-abliterated \
 #     --config examples/deepseek_v41_flash_1214.toml
 #
@@ -29,6 +32,7 @@ layer_lo = 0
 layer_hi = 40
 source_repo = "deepseek-ai/DeepSeek-V4.1-Flash-1214"
 gguf_repo = "unsloth/DeepSeek-V4.1-Flash-1214-GGUF"
+llama_cpp_commit = "330962f"
 scale_suffix = ".scale"
 ue8m0_scales = true
 llama_cpp_args = [
@@ -48,27 +52,33 @@ template_kwargs = { enable_thinking = false }
 
 [prompts.modes.think]
 # DeepSeek-V4.1 accepts reasoning_effort = "low" (50), "high" (75, default), "max" (100), or 1-100.
-template_kwargs = { enable_thinking = true, reasoning_effort = "low" }
+# The published run captured, searched and verified at 100.
+template_kwargs = { enable_thinking = true, reasoning_effort = "max" }
 
 [directions]
 method = "diff_means"
 biproject = true
-# Chat and think directions diverge on DeepSeek-V4.1, so use a rank-k joint SVD (k=2 worked on 1017).
-basis_spec = "svd:4:16-79:chat,think"
+# Chat and think directions diverge on DeepSeek-V4.1, so use a rank-k joint SVD over the
+# pre-FFN points (odd) from layer 10 up; the shipped trial used k=2.
+basis_spec = "svd:4:21-79/2:chat,think"
 
 [search]
 kernel = "triangular"
-n_trials = 45
+n_trials = 20
 kl_budget = 0.12
-think_n = 16
-think_predict = 768
+search_n = 100
+think_n = 30
+think_predict = 448
+# The published edit is the plain projection W' = W - s*Q*Q^T*W (what the LoRA adapters measure).
+norm_preserving = false
 
 [verify]
 n_predict = 384
-think_predict = 1024
+think_predict = 768
 harmless_n = 16
 
 [bake]
 # Deterministic row-wise error diffusion on FP8 E4M3 weights with original UE8M0 32x32 block scales.
 rounding = "diffuse"
 diffuse_lambda = 100.0
+norm_preserving = false

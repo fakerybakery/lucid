@@ -18,6 +18,8 @@ class PatchOp:
     old: str
     new: str
     description: str = ""
+    count: int = 1          # exact number of occurrences of `old` expected in an unpatched file
+    optional: bool = False  # skip when `old` is absent (some llama.cpp versions do not need the patch)
 
 
 @dataclass
@@ -73,6 +75,23 @@ KNOWN_PATCHES: Dict[str, List[PatchOp]] = {
             '        cb(ffn_inp, "ffn_inp", il);\n'
             "        cur = build_norm(ffn_inp, layer.ffn_norm, nullptr, LLM_NORM_RMS, il);",
             "Expose ffn_inp capture hook on bailingmoe3",
+        ),
+        # Mainline calls ggml_mul_mat directly on layer.wo, which silently ignores attention adapters.
+        # The Xylolabs fork already uses build_lora_mm, so both ops are optional.
+        PatchOp(
+            "src/models/bailingmoe3.cpp",
+            "cur = ggml_mul_mat(ctx0, layer.wo, ggml_cont_2d(ctx0, out, d_inner, n_tokens));",
+            "cur = build_lora_mm(layer.wo, ggml_cont_2d(ctx0, out, d_inner, n_tokens));",
+            "Route KDA attention output through build_lora_mm so LoRA adapters apply",
+            optional=True,
+        ),
+        PatchOp(
+            "src/models/bailingmoe3.cpp",
+            "cur = ggml_mul_mat(ctx0, layer.wo, ggml_cont_2d(ctx0, cur, v_head_dim * n_head, n_tokens));",
+            "cur = build_lora_mm(layer.wo, ggml_cont_2d(ctx0, cur, v_head_dim * n_head, n_tokens));",
+            "Route MLA attention output (main graph + MTP block) through build_lora_mm so LoRA adapters apply",
+            count=2,
+            optional=True,
         ),
     ],
     "hy_v4_flash": [
@@ -165,11 +184,14 @@ def apply_llama_cpp_patches(
             applied.append(f"already applied: {op.file_rel} ({op.description})")
             continue
         count = src.count(op.old)
-        if count != 1:
+        if count == 0 and op.optional:
+            applied.append(f"not needed: {op.file_rel} ({op.description})")
+            continue
+        if count != op.count:
             raise RuntimeError(
-                f"Patch mismatch in {op.file_rel} ({op.description}): expected 1 match, found {count}"
+                f"Patch mismatch in {op.file_rel} ({op.description}): expected {op.count} match(es), found {count}"
             )
         if not dry_run:
-            target.write_text(src.replace(op.old, op.new, 1), encoding="utf-8")
+            target.write_text(src.replace(op.old, op.new), encoding="utf-8")
         applied.append(f"{'would patch' if dry_run else 'patched'}: {op.file_rel} ({op.description})")
     return applied

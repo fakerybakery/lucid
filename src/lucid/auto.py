@@ -147,6 +147,9 @@ def infer_prompt_config(template_str: str, base: Optional[PromptConfig] = None) 
     elif "<ctrl2>" in template_str:
         cfg.end_think_token = "<ctrl2>"
         cfg.request_special_tokens = True
+    elif "</think:opensource>" in template_str or ("</think{}>" in template_str and ":opensource" in template_str):
+        # Hy4 builds its tokens with '</think{}>'.format(':opensource')
+        cfg.end_think_token = "</think:opensource>"
     elif "[/THINK]" in template_str:
         cfg.end_think_token = "[/THINK]"
     elif "</think>" in template_str:

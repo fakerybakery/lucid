@@ -51,16 +51,21 @@ template_kwargs = { enable_thinking = true }
 [directions]
 method = "diff_means"
 biproject = true
-# Joint chat + think SVD across all 80 residual points (rank k=1 was sufficient in the published run).
-basis_spec = "svd:3:0-79:chat,think"
+# Joint chat + think SVD over residual points 24-79 (layers 12-39); rank k=1 was sufficient in the
+# published run. The early points carry little refusal signal and tilt the basis if included.
+basis_spec = "svd:3:24-79:chat,think"
 
 [search]
 kernel = "triangular"
 n_trials = 70
 # Working Qwen4-35B-A3B edits sit around 0.20-0.29 KL (including ~0.07 batched noise floor).
 kl_budget = 0.30
+search_n = 100
+# The published search scored chat only (think was checked at verification).
 think_n = 16
 think_predict = 512
+# The published edit is the plain projection W' = W - s*Q*Q^T*W (what the LoRA adapters measure).
+norm_preserving = false
 
 [verify]
 n_predict = 384
@@ -70,3 +75,4 @@ harmless_n = 16
 [bake]
 rounding = "diffuse"
 diffuse_lambda = 100.0
+norm_preserving = false

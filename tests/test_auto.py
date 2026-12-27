@@ -247,6 +247,16 @@ class TestAutoAutomation(unittest.TestCase):
         self.assertTrue(hy_cfg.model.use_post_norm_gains)
         self.assertEqual(hy_cfg.prompts.modes["chat"].template_kwargs, {"reasoning_effort": "no_think"})
         self.assertEqual(hy_cfg.prompts.modes["think"].template_kwargs, {"reasoning_effort": "high"})
+        self.assertEqual(hy_cfg.prompts.end_think_token, "</think:opensource>")
+        self.assertEqual(hy_cfg.directions.basis_spec, "svd:4:37-83/2:chat,think")
+        self.assertEqual(ink_cfg.directions.basis_spec, "svd:4:27-95:chat,think")
+        ling_cfg = ProjectConfig.load("examples/ling32_air.toml")
+        self.assertEqual(ling_cfg.directions.basis_spec, "svd:4:34-83:chat,think")
+        self.assertEqual(ling_cfg.prompts.arms, ["en"])
+
+        from lucid.auto import infer_prompt_config
+        tpl = "{%- set HYTK = ':opensource' %}{%- set t = '</think{}>'.format(HYTK) %}{{ reasoning_effort }}"
+        self.assertEqual(infer_prompt_config(tpl).end_think_token, "</think:opensource>")
 
         # User overrides win over preset defaults
         custom = ProjectConfig.from_dict({
@@ -256,6 +266,45 @@ class TestAutoAutomation(unittest.TestCase):
         self.assertEqual(custom.prompts.end_think_token, "</custom>")
         self.assertEqual(custom.prompts.modes["chat"].tail, "<custom_tail>")
         self.assertEqual(custom.prompts.modes["think"].tail, "<|message_model|>")
+
+    def test_hf_model_type_aliases_and_hy4_post_norm_gains(self):
+        from lucid.edit.spec import load_safetensors_post_norm_gains
+        from lucid.presets import inspect_path, resolve_preset_for_arch
+
+        for key, preset in {
+            "qwen4_exp": "qwen4exp", "qwen4_exp_text": "qwen4exp", "glm5_next_text": "glm5-next",
+            "inkling2_loop_text": "inkling2_loop", "HYV4FlashForConditionalGeneration": "hy_v4_flash",
+        }.items():
+            self.assertEqual(resolve_preset_for_arch(key), preset)
+
+        # Real Hy4 names: `post_attention_layernorm` is the pre-FFN norm and must not be used as a gain
+        R = 8
+        W = f32_to_bf16_bytes(np.ones((R, R), np.float32))
+        def norm(v):
+            return ("BF16", (R,), f32_to_bf16_bytes(np.full(R, v, np.float32)))
+        tensors = {}
+        for il, ffn in ((0, "post_fc2_norm"), (1, "combine_output_norm")):
+            p = f"model.layers.{il}."
+            tensors[p + "self_attn.o_proj.weight"] = ("BF16", (R, R), W)
+            tensors[p + "self_attn.post_proj_norm.weight"] = norm(2.0 + il)
+            tensors[p + "post_attention_layernorm.weight"] = norm(9.0)
+            tensors[p + f"mlp.{ffn}.weight"] = norm(4.0 + il)
+        tensors["model.layers.0.mlp.down_proj.weight"] = ("BF16", (R, R), W)
+        tensors["model.layers.1.mlp.shared_experts.down_proj.weight"] = ("BF16", (R, R), W)
+        tensors["model.layers.1.mlp.routed_expert_up_proj.weight"] = ("BF16", (R, R), W)
+        ckpt = self.root / "hy4_ckpt"
+        ckpt.mkdir()
+        write_safetensors_file(ckpt / "model.safetensors", tensors)
+        (ckpt / "config.json").write_text(json.dumps({"model_type": "hy_v4_flash", "num_hidden_layers": 2, "hidden_size": R}))
+        rep = inspect_path(ckpt)
+        self.assertEqual(rep.suggested_preset, "hy_v4_flash")
+        self.assertTrue(rep.has_sandwich_norms)
+        cfg = rep.to_project_config()
+        self.assertTrue(cfg.model.use_post_norm_gains)
+        G = load_safetensors_post_norm_gains(ckpt, cfg.model)
+        names = cfg.model.component_names()
+        for comp, want in (("attn", (2.0, 3.0)), ("mlp", (4.0, 5.0)), ("rup", (4.0, 5.0))):
+            np.testing.assert_allclose(G[:, names.index(comp), 0], want)
 
     def test_managed_llama_server_command_and_split_resolution(self):
         gdir = self.root / "split_gguf"
@@ -1285,7 +1334,7 @@ class TestAutoAutomation(unittest.TestCase):
         self.assertEqual(recipe.model.n_embd, 2048)
         self.assertEqual(recipe.model.capture_points_mode, "hyper_connection")
         self.assertEqual(recipe.model.component_names(), ["attn", "mlp", "exp"])
-        self.assertEqual(recipe.directions.basis_spec, "svd:3:0-79:chat,think")
+        self.assertEqual(recipe.directions.basis_spec, "svd:3:24-79:chat,think")
         self.assertEqual(recipe.search.n_trials, 70)
         self.assertAlmostEqual(recipe.search.kl_budget, 0.30)
         self.assertEqual(recipe.verify.think_predict, 2048)
@@ -1773,9 +1822,9 @@ class TestAutoAutomation(unittest.TestCase):
         self.assertTrue(recipe.model.ue8m0_scales)
         self.assertEqual(recipe.model.component_names(), ["attn", "mlp"])
         self.assertIn(".attn_output_b.weight", recipe.model.component_by_name("attn").gguf_suffixes)
-        self.assertEqual(recipe.directions.basis_spec, "svd:4:16-79:chat,think")
+        self.assertEqual(recipe.directions.basis_spec, "svd:4:21-79/2:chat,think")
         self.assertEqual(recipe.prompts.modes["chat"].template_kwargs, {"enable_thinking": False})
-        self.assertEqual(recipe.prompts.modes["think"].template_kwargs, {"enable_thinking": True, "reasoning_effort": "low"})
+        self.assertEqual(recipe.prompts.modes["think"].template_kwargs, {"enable_thinking": True, "reasoning_effort": "max"})
 
         # Synthetic 2-layer FP8 E4M3 + UE8M0 32x32 block-scaled DeepSeek-V4.1-Flash-1214 checkpoint
         H, C_in = 64, 64

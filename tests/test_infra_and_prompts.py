@@ -100,6 +100,32 @@ class TestInfraPromptsAndKernels(unittest.TestCase):
         msgs2 = apply_llama_cpp_patches(lcpp, "glm5-next")
         self.assertTrue(all("already applied" in m for m in msgs2))
 
+    def test_bailingmoe3_patch_mainline_and_fork(self):
+        ffn = (
+            "        ggml_tensor * ffn_inp = ggml_add(ctx0, cur, inpSA);\n"
+            "        cur = build_norm(ffn_inp, layer.ffn_norm, nullptr, LLM_NORM_RMS, il);\n"
+            "build_ffn(cur);\n"
+        )
+        kda = "cur = ggml_mul_mat(ctx0, layer.wo, ggml_cont_2d(ctx0, out, d_inner, n_tokens));\n"
+        mla = "cur = ggml_mul_mat(ctx0, layer.wo, ggml_cont_2d(ctx0, cur, v_head_dim * n_head, n_tokens));\n"
+        raw = "ggml_mul_mat(ctx0, layer.wo,"
+        for name, attn in (
+            ("mainline", kda + mla + mla),
+            ("fork", (kda + mla + mla).replace(raw, "build_lora_mm(layer.wo,")),
+        ):
+            root = self.root / name
+            cpp = root / "src" / "models" / "bailingmoe3.cpp"
+            cpp.parent.mkdir(parents=True)
+            cpp.write_text(attn + ffn, encoding="utf-8")
+            self.assertFalse(audit_llama_cpp_arch(cpp).ok)
+            apply_llama_cpp_patches(root, "bailingmoe3")
+            self.assertTrue(audit_llama_cpp_arch(cpp).ok)
+            patched = cpp.read_text(encoding="utf-8")
+            self.assertNotIn(raw, patched)
+            self.assertEqual(patched.count("build_lora_mm(layer.wo,"), 3)
+            apply_llama_cpp_patches(root, "bailingmoe3")
+            self.assertEqual(cpp.read_text(encoding="utf-8"), patched)
+
     def test_plan_tensor_split(self):
         # Unequal layers: layer 0 small (dense), layers 1..3 big (MoE)
         gguf_path = self.root / "unequal.gguf"

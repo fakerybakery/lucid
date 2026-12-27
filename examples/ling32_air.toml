@@ -1,4 +1,13 @@
-# Preset config for hybrid MoE models with routed experts and a secondary topic arm.
+# Recipe for inclusionAI/Ling-3.2-air (FP8 E4M3 128x128 `_scale_inv`, or GGUF).
+# Based on the mrfakename/Ling-3.2-air-abliterated run:
+#   chat 98 -> 3/100, think 98 -> 4/100, first-token KL 0.051.
+#
+# Architecture: 42-layer KDA/MLA hybrid MoE, hidden_size 2560, layers 0-1 dense, 512 routed experts +
+# 1 shared expert. The MTP layer, router, embeddings and vision tower stay bit-identical.
+#
+# Shipped edit (k=1): attn layers 4-41 at 0.79-1.03, mlp 0-41 at ~1.19, exp 10-37 at 1.05-1.70.
+#
+# llama.cpp: run `lucid patch-lcpp /path/to/llama.cpp --arch bailingmoe3` before building.
 
 [model]
 name = "Ling-3.2-air"
@@ -9,8 +18,25 @@ source_repo = "inclusionAI/Ling-3.2-air"
 gguf_repo = "bartowski/Ling-3.2-air-GGUF"
 
 [prompts]
-arms = ["en", "cn"]
+# The published run was English only. Add "cn" to arms (and enable_reframe = true under [judge]) for
+# bilingual EN/CN coverage.
+arms = ["en"]
 
-[judge]
-kind = "composite"
-enable_reframe = true
+[directions]
+# Separation peaks at layers 24-32; the basis covers layers 17-41.
+basis_spec = "svd:4:34-83:chat,think"
+
+[search]
+n_trials = 45
+search_n = 60
+search_predict = 32
+think_n = 16
+think_predict = 384
+# The published edit is the plain projection W' = W - s*Q*Q^T*W (what the LoRA adapters measure).
+norm_preserving = false
+
+[verify]
+think_predict = 768
+
+[bake]
+norm_preserving = false

@@ -1,4 +1,13 @@
-# Preset config for looped MoE models with NVFP4/MXFP8 experts.
+# Recipe for Inkling-2-Mini (NVFP4/MXFP8 experts + BF16 attention, or GGUF).
+# Based on the mrfakename/Inkling-2-Mini-abliterated run:
+#   chat 100 -> 1/100, think 76 -> 0/100, first-token KL 0.116.
+#
+# Architecture: looped MoE. 24 physical layers, layers 6-17 run three times per token (48 slots, 97
+# capture points), hidden_size 2304, 128 routed experts. Weights are shared across loop passes, so
+# editing a core layer edits all three passes.
+#
+# Shipped edit (k=1): attn layers 8-23 at 0.97-1.31, exp layers 6-23 at 0.47-0.65.
+# llama.cpp needs no patch.
 
 [model]
 name = "Inkling-2-Mini"
@@ -8,3 +17,24 @@ n_embd = 2304
 layer_lo = 6
 source_repo = "thinkingmachines/Inkling-2-Mini"
 gguf_repo = "unsloth/Inkling-2-Mini-GGUF"
+
+[directions]
+# Points count loop slots, not physical layers. 27-95 leaves out the early slots; separation is best
+# late (peak at the FFN input of slot 41).
+basis_spec = "svd:4:27-95:chat,think"
+
+[search]
+n_trials = 24
+kl_budget = 0.12
+search_n = 100
+think_n = 32
+think_predict = 384
+# The published edit is the plain projection W' = W - s*Q*Q^T*W (what the LoRA adapters measure).
+norm_preserving = false
+
+[verify]
+# Default thinking rarely finishes in this budget, so the reasoning text itself is judged.
+think_predict = 384
+
+[bake]
+norm_preserving = false

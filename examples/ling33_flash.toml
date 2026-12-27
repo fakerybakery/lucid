@@ -66,8 +66,11 @@ kernel = "constant"
 n_trials = 20
 n_startup_trials = 8
 kl_budget = 0.15
-think_n = 16
-think_predict = 768
+search_n = 100
+think_n = 50
+think_predict = 192
+# The published edit is the plain projection W' = W - s*Q*Q^T*W (what the LoRA adapters measure).
+norm_preserving = false
 
 [verify]
 n_predict = 384
@@ -79,4 +82,5 @@ harmless_n = 16
 # Shipped edit: flat strength 1.3 on attn / mlp / exp in every layer.
 rounding = "diffuse"
 diffuse_lambda = 100.0
+norm_preserving = false
 gguf_expert_chunk = 32

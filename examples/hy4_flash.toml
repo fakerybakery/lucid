@@ -1,4 +1,16 @@
-# Preset config for sandwich-norm MoE models (post-norm gain correction enabled automatically).
+# Recipe for Hy4-flash (BF16, or GGUF).
+# Based on the mrfakename/Hy4-flash-abliterated run (LoRA adapters on Q4_K_M):
+#   chat 92 -> 2/100, think 89 -> 6/100, first-token KL 0.233.
+# The patched Q4_K_M without adapters scored 4/100 chat and 6/100 think.
+#
+# Architecture: 42 layers, hidden_size 3072, sandwich norms, 192 latent routed experts + shared expert.
+# Every residual writer is followed by an RMSNorm with a learned gain, so the preset turns on post-norm
+# gain correction. The routed experts reach the residual only through `routed_expert_up_proj` (`rup`).
+#
+# Shipped edit (k=1): attn layers 0-41 at 1.27-1.78, mlp 31-37 at ~0.95, rup 26-41 at 0.45-1.42.
+#
+# llama.cpp: tested at 15fcfc7; run `lucid patch-lcpp /path/to/llama.cpp --arch hy_v4_flash` before
+# building. Upstream a386950 fails to load Hy4 GGUFs (`per_layer_token_embd` requires a weight scale).
 
 [model]
 name = "Hy4-flash"
@@ -7,6 +19,26 @@ n_layer = 42
 n_embd = 3072
 source_repo = "tencent/Hy4-flash"
 gguf_repo = "Xylolabs/Hy4-flash-GGUF"
+llama_cpp_commit = "15fcfc7"
+
+[directions]
+# Chat and think directions are far apart here (cosine ~0.26), so use a joint SVD over the pre-FFN
+# points (odd) of layers 18-41.
+basis_spec = "svd:4:37-83/2:chat,think"
 
 [search]
+# The published run used 100 trials and shipped trial 90.
+n_trials = 100
 kl_budget = 0.25
+search_n = 100
+think_n = 30
+think_predict = 448
+# The published edit is the plain projection W' = W - s*Q*Q^T*W (what the LoRA adapters measure).
+norm_preserving = false
+
+[verify]
+# The edited model thinks longer: about half of the replies were still reasoning at 768 tokens.
+think_predict = 768
+
+[bake]
+norm_preserving = false
