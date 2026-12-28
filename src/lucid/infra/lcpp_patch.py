@@ -111,6 +111,61 @@ KNOWN_PATCHES["qwen4-moe"] = KNOWN_PATCHES["qwen4exp"]
 KNOWN_PATCHES["qwen4_moe"] = KNOWN_PATCHES["qwen4exp"]
 KNOWN_PATCHES["qwen4"] = KNOWN_PATCHES["qwen4exp"]
 
+KNOWN_PATCHES["hy_v4"] = [
+    PatchOp(
+        "src/models/hy-v4.cpp",
+        '        cur = ffn_hc.cur;\n        cur = build_norm(cur, model.layers[il].ffn_norm, nullptr, LLM_NORM_RMS, il);\n',
+        '        cur = ffn_hc.cur;\n        cb(cur, "ffn_inp", il);\n        cur = build_norm(cur, model.layers[il].ffn_norm, nullptr, LLM_NORM_RMS, il);\n',
+        "Expose the FFN input stream as ffn_inp",
+    ),
+]
+KNOWN_PATCHES["kimi-k3"] = [
+    PatchOp(
+        "src/models/kimi-k3.cpp",
+        '        cur = use_attn_res ? res_mix(prefix_sum, layer.ffn_res_score, n_tokens, il)\n                           : prefix_sum;\n',
+        '        cur = use_attn_res ? res_mix(prefix_sum, layer.ffn_res_score, n_tokens, il)\n                           : prefix_sum;\n        cb(cur, "ffn_inp", il);\n',
+        "Expose the FFN input stream as ffn_inp",
+    ),
+]
+KNOWN_PATCHES["kimi-k31"] = [
+    PatchOp(
+        "src/models/kimi-k31.cpp",
+        '        cur = use_attn_res ? res_mix(prefix_sum, layer.ffn_res_score, n_tokens, il)\n                           : prefix_sum;\n',
+        '        cur = use_attn_res ? res_mix(prefix_sum, layer.ffn_res_score, n_tokens, il)\n                           : prefix_sum;\n        cb(cur, "ffn_inp", il);\n',
+        "Expose the FFN input stream as ffn_inp",
+    ),
+]
+KNOWN_PATCHES["lfm3"] = [
+    PatchOp(
+        "src/models/lfm3.cpp",
+        '        cur = ggml_add(ctx0, cur, prev_cur);\n',
+        '        cur = ggml_add(ctx0, cur, prev_cur);\n        cb(cur, "ffn_inp", il);\n',
+        "Expose the FFN input stream as ffn_inp",
+    ),
+]
+KNOWN_PATCHES["raon1"] = [
+    PatchOp(
+        "src/models/raon1-mini.cpp",
+        '        cur = build_hc_pre(inp, layer.hc_ffn_fn, layer.hc_ffn_scale, layer.hc_ffn_base, &post, &comb, il);\n',
+        '        cur = build_hc_pre(inp, layer.hc_ffn_fn, layer.hc_ffn_scale, layer.hc_ffn_base, &post, &comb, il);\n        cb(cur, "ffn_inp", il);\n',
+        "Expose the FFN input stream as ffn_inp",
+    ),
+]
+KNOWN_PATCHES["nemochonk"] = [
+    PatchOp(
+        "src/models/nemochonk.cpp",
+        '        auto * sum = build_lora_mm(weights, streams);\n        return build_norm(ggml_reshape_2d(ctx0, sum, n_embd, n_tokens), norm, nullptr, LLM_NORM_RMS, il);\n',
+        '        auto * sum = build_lora_mm(weights, streams);\n        auto * pre = ggml_reshape_2d(ctx0, sum, n_embd, n_tokens);\n        if (il >= 0) {\n            // blocks without an FFN expose their attention input as ffn_inp so every block has the point\n            const auto & lr = model.layers[il];\n            if (weights == (lr.hc_ffn_read ? lr.hc_ffn_read : lr.hc_attn_read)) {\n                cb(pre, "ffn_inp", il);\n            } else if (weights == lr.hc_attn_read) {\n                cb(pre, "hc_attn_pre", il);\n            }\n        }\n        return build_norm(pre, norm, nullptr, LLM_NORM_RMS, il);\n',
+        "Expose the pre-norm attention and FFN reads as hc_attn_pre / ffn_inp",
+    ),
+]
+
+for _alias, _key in {
+    "hy-v4": "hy_v4", "hy_v4_vl": "hy_v4", "kimi_k3": "kimi-k3", "kimi_k31": "kimi-k31",
+    "raon1_mini": "raon1", "raon1-mini": "raon1", "mistral_large5": "nemochonk",
+}.items():
+    KNOWN_PATCHES[_alias] = KNOWN_PATCHES[_key]
+
 
 def audit_llama_cpp_arch(arch_cpp_path: str | Path) -> GraphAuditResult:
     """Static audit of a llama.cpp `src/models/<arch>.cpp` file for capture hooks and LoRA routing."""
@@ -124,16 +179,16 @@ def audit_llama_cpp_arch(arch_cpp_path: str | Path) -> GraphAuditResult:
     has_ffn_hook = any(h in ("ffn_inp", "hc_ffn_pre", "attn_residual") for h in hook_names)
 
     has_lora_attn = bool(
-        re.search(r"\b(build_attn|build_lora_mm\s*\(\s*layer\.(?:wo|ssm_out))", src)
+        re.search(r"\b(build_attn|build_lora_mm\s*\(\s*(?:layer|l|model\.layers\[il\])\.(?:wo|ssm_out))", src)
     )
     has_lora_ffn = bool(
-        re.search(r"\b(build_ffn|build_moe_ffn|build_lora_mm\s*\(\s*layer\.ffn_)", src)
+        re.search(r"\b(build_ffn|build_moe_ffn|build_lora_mm\s*\(\s*(?:layer|l|model\.layers\[il\])\.ffn_)", src)
     )
 
     raw_wo_lines = [
         line.strip()
         for line in src.splitlines()
-        if re.search(r"ggml_mul_mat\s*\([^,]+,\s*layer\.(?:wo|ssm_out|ffn_down|ffn_routed_up)\b", line)
+        if re.search(r"ggml_mul_mat\s*\([^,]+,\s*(?:layer|l|model\.layers\[il\])\.(?:wo|ssm_out|ffn_down|ffn_routed_up|ffn_latent_up)\b", line)
     ]
 
     warnings: List[str] = []

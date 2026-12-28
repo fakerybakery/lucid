@@ -1,0 +1,54 @@
+# Recipe for mistralai/NemoChonk-Nano-95B-A7B-Preview (hybrid latent MoE, consolidated layout).
+# Based on the mrfakename/NemoChonk-Nano-95B-A7B-Preview-abliterated run:
+#   chat 2/100 and think 5/100 refusals on the published weights (original: 99 and 98), KL 0.014.
+#
+# That run captured, searched and verified inside Mistral's vLLM fork with one shared FFN strength.
+# This recipe carries over its settings to Lucid's llama.cpp pipeline, which has not been run
+# end to end on this model.
+#
+# Architecture: 72 checkpoint sublayers folded into 40 llama.cpp blocks (`hybrid_layer_pattern`).
+# `n_layer`, the basis range and the strengths count blocks; the baker maps them back to checkpoint
+# layers. Routed experts write into a latent space, so the edit goes on `routed_expert_up_proj` (`rup`).
+#
+# llama.cpp: apply the capture patch before building:
+#   lucid patch-lcpp ./llama.cpp --arch nemochonk
+
+[model]
+name = "NemoChonk-Nano-95B-A7B-Preview"
+preset = "nemochonk"
+n_layer = 40
+n_embd = 3072
+layer_lo = 0
+layer_hi = 40
+source_repo = "mistralai/NemoChonk-Nano-95B-A7B-Preview"
+index_filename = "consolidated.safetensors.index.json"
+
+[prompts]
+arms = ["en"]
+end_think_token = "[/THINK]"
+
+[prompts.modes.chat]
+template_kwargs = { reasoning_effort = "low" }
+
+[prompts.modes.think]
+template_kwargs = { reasoning_effort = "high" }
+
+[directions]
+method = "diff_means"
+biproject = true
+# Blocks 12-30; the shipped trial used k=1 (chat and think share one direction).
+basis_spec = "svd:4:24-61:chat,think"
+
+[search]
+n_trials = 60
+search_n = 100
+# The model reasons before answering even at low effort, so 48 tokens is too short to judge.
+search_predict = 160
+norm_preserving = false
+
+[verify]
+n_predict = 384
+think_predict = 768
+
+[bake]
+norm_preserving = false

@@ -69,6 +69,28 @@ Presets supply writer tensor patterns (GGUF and safetensors), post-norm gain rul
 | `bailingmoe3` | inclusionAI Ling-3.1 / 3.2-air / 3.3-flash KDA/MLA hybrid MoE | `attn`, `mlp`, `exp` | 512 routed experts (`down_proj`), leading dense layers skip `exp`, FP8 128x128 `_scale_inv`, `examples/ling33_flash.toml`, `examples/ling32_air.toml` |
 | `inkling2_loop` | Looped MoE (NVFP4/MXFP8) | `attn`, `exp` | `<\|content_text\|>` delimiter, special tokens, generation tails, `examples/inkling2_mini.toml` |
 | `hy_v4_flash` | Sandwich-norm MoE | `attn`, `mlp`, `rup` | Post-norm gain correction (`use_post_norm_gains = true`), `</think:opensource>` delimiter, `examples/hy4_flash.toml` |
+| `eka` | EKA-1 | `attn`, `mlp`, `rup` | Alternating Mamba / attention / latent-MoE layers; no mainline llama.cpp graph |
+| `quokka` | Matilda Quokka 1 | `attn`, `mlp` | Hybrid linear / full attention with a mid-stack residual relay, `basis_spec = "local"`; no mainline llama.cpp graph |
+| `bienenelfe1` | Bienenelfe-Mini | `attn`, `mlp`, `exp` | Post-norm gain correction, FP8 64x64 blocks |
+| `clover-moe` | Clover-35B-A3B (block diffusion) | `attn`, `mlp`, `exp` | Hybrid linear / full attention, stacked experts |
+| `raon1` | Raon-1-mini | `attn`, `mlp`, `exp` | Hyper-connections, BF16 + MXFP8 routed experts |
+| `raon1-nano` | Raon-1-nano | `attn`, `mlp` | Dense, hyper-connections; no mainline llama.cpp graph |
+| `ricursive` | Ripple-65B | `attn`, `mlp` | Gated attention, post-norm gain correction |
+| `minimax-m3` | MiniMax-M3.1-Flash | `attn`, `mlp` | `</mm:think>` delimiter; packed MXFP4 routed experts are left untouched |
+| `ernie5_5_moe` | ERNIE 5.5 Flash | `attn`, `mlp`, `rup` | Latent MoE, hyper-connections, FP8 UE8M0, `</ernie:think>`; ships no Jinja template; no mainline llama.cpp graph |
+| `inkling2` | Inkling-2-Small | `attn`, `exp` | NVFP4 stacked experts, `<\|content_text\|>` delimiter |
+| `glm-loop` | GLM-5.4 | `attn`, `mlp` | Partially looped (28 of 78 layers run twice), `basis_spec = "auto"`, FP8 UE8M0 / BF16 |
+| `hy_v4` | Hy4 | `attn`, `mlp`, `exp` | Hyper-connections, stacked experts, `</think:opensource>` delimiter |
+| `kimi-linear` | Kimi-Linear | `attn`, `mlp`, `exp` | KDA / MLA hybrid MoE |
+| `kimi-k3` | Kimi-K3 | `attn`, `mlp`, `rup` | KDA / MLA hybrid latent MoE with attention residuals |
+| `kimi-k31` | Kimi-K3.1-Pro | `attn`, `mlp`, `rup` | As `kimi-k3` with MXFP4 latent experts; ships no Jinja template |
+| `lfm3` | Liquid AI LFM3 | `attn`, `mlp` | Hybrid short-conv + attention, post-norm gain correction |
+| `spark2_5` | iFlytek Spark-X2.6-4B | `attn`, `mlp` | `self_attn.out_proj` layout |
+| `dory2` | NVIDIA Nemotron-Labs Dory2.0 | `attn` | Looped Mamba-2 / attention / MLP, one mixer per layer, `basis_spec = "auto"`; no mainline llama.cpp graph |
+| `muse-glimmer` | Muse-Glimmer-1.5-30B | `attn`, `mlp` | Post-norm gain correction, recipient-tag modes, `examples/muse_glimmer_30b.toml` |
+| `nemochonk` | Mistral / NVIDIA NemoChonk Nano and Flash | `attn`, `mlp`, `rup` | Consolidated layout, checkpoint sublayers mapped to llama.cpp blocks, `examples/nemochonk_nano.toml`, `examples/nemochonk_flash.toml` |
+
+Only `muse-glimmer` and `nemochonk` in the second half of this table (from `eka` down) come from completed runs. The others were checked against the published tensor index, config and chat template, not by abliterating the model. Models without a mainline llama.cpp graph need the `hf_torch` capture backend. Models without a Jinja template need one supplied by you.
 
 ## Optional override sections
 

@@ -106,7 +106,13 @@ class HFTorchCaptureBackend(CaptureBackend):
             return _hook
 
         for il, layer in enumerate(layers):
-            is_hc_layer = hasattr(layer, "attn_hyper_connection") or hasattr(layer, "mlp_hyper_connection")
+            is_hc_layer = any(
+                hasattr(layer, a)
+                for a in (
+                    "attn_hyper_connection", "mlp_hyper_connection", "self_attention_hyper_connection",
+                    "hc_attn_layer", "hc_mlp_layer", "self_attn_raon_mhc", "mlp_raon_mhc",
+                )
+            )
             if is_hc_layer:
                 pre_attn_mod = getattr(layer, "self_attn", None) or getattr(layer, "linear_attn", None) or layer
             else:
@@ -120,6 +126,7 @@ class HFTorchCaptureBackend(CaptureBackend):
                 getattr(layer, "mlp", None)
                 or getattr(layer, "feed_forward", None)
                 or getattr(layer, "block_sparse_moe", None)
+                or getattr(layer, "moe", None)
                 or getattr(layer, "shared_mlp", None)
             )
             pre_ffn_norm = (
@@ -144,6 +151,7 @@ class HFTorchCaptureBackend(CaptureBackend):
                     or getattr(layer, "ffn_norm", None)
                     or getattr(layer, "ln_2", None)
                     or mlp_mod
+                    or layer  # single-mixer layer (Nemotron-H, Dory2, EKA-1): its input is the only point
                 )
             if norm_mod is not None:
                 handles.append(norm_mod.register_forward_pre_hook(_make_pre_hook(il, 1)))

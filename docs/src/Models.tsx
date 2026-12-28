@@ -52,9 +52,13 @@ export default function Models() {
                     <code>{m.preset}</code>
                   </td>
                   <td className="whitespace-nowrap">
-                    <a href={m.ggufUrl} className="btn h-8 px-3 text-[14.5px]">
-                      GGUF + LoRA
-                    </a>{" "}
+                    {m.ggufUrl && (
+                      <>
+                        <a href={m.ggufUrl} className="btn h-8 px-3 text-[14.5px]">
+                          GGUF + LoRA
+                        </a>{" "}
+                      </>
+                    )}
                     <a href={m.nativeUrl} className="btn h-8 px-3 text-[14.5px]">
                       Native checkpoint
                     </a>

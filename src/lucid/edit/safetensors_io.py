@@ -11,9 +11,16 @@ Supports:
 from __future__ import annotations
 
 import json
+import re
 import struct
 from pathlib import Path
-from typing import Any, BinaryIO, Dict, Mapping, Optional, Tuple
+from typing import Any, BinaryIO, Dict, List, Mapping, Optional, Tuple
+
+
+# Draft / MTP / vision modules whose tensors look like decoder writers but are not in the text stack
+NON_DECODER_TENSOR = re.compile(
+    r"^(?:model\.)?(?:mtp|mtp_layers|dfly_layers|vit|visual|vision\w*|audio\w*)\."
+)
 
 
 def read_safetensors_header(path: str | Path) -> Tuple[Dict[str, Any], int]:
@@ -66,6 +73,24 @@ def discover_weight_map(
             if k != "__metadata__":
                 weight_map[k] = fn
     return None, weight_map
+
+
+def hybrid_sublayer_blocks(model_dir: str | Path) -> Optional[List[int]]:
+    """Map checkpoint sublayer index -> llama.cpp block index for split-sublayer checkpoints (NemoChonk).
+
+    `hybrid_layer_pattern` lists one symbol per checkpoint layer: `M`/`*` are attention sublayers and
+    `-`/`E` the dense/MoE sublayer that follows, folded into the same block. Returns None otherwise.
+    """
+    p = Path(model_dir) / "params.json"
+    if not p.exists():
+        return None
+    pattern = json.loads(p.read_text(encoding="utf-8")).get("hybrid_layer_pattern")
+    if not isinstance(pattern, str) or not pattern:
+        return None
+    blocks = re.findall(r"[M*][-E]?", pattern)
+    if "".join(blocks) != pattern:
+        raise ValueError(f"Unsupported hybrid_layer_pattern in {p}: {pattern!r}")
+    return [bid for bid, block in enumerate(blocks) for _ in block]
 
 
 def write_safetensors_file(

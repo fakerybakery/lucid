@@ -843,6 +843,405 @@ PRESETS.register("nanbeige", ArchPreset(
     default_basis_spec="auto",
 ))
 
+
+# --------------------------------------------------------------------------------------
+# December 2026 architectures
+# --------------------------------------------------------------------------------------
+
+_ENABLE_THINKING_MODES: Dict[str, Dict[str, Any]] = {
+    "chat": {"template_kwargs": {"enable_thinking": False}},
+    "think": {"template_kwargs": {"enable_thinking": True}},
+}
+_LAYERS_ST = r"^(?:model\.(?:language_model\.)?|language_model\.(?:model\.)?)layers\.(\d+)\."
+
+
+def _latent_up(gguf_suffix: str, st_pattern: str, label: str) -> Dict[str, Any]:
+    """Latent MoE up-projection: the experts write a small latent space, this matrix writes the residual."""
+    return {
+        "name": "rup",
+        "label": label,
+        "gguf_suffixes": [gguf_suffix],
+        "safetensors_patterns": [st_pattern],
+    }
+
+
+PRESETS.register("eka", ArchPreset(
+    name="eka",
+    arch="eka_v1",
+    description="EKA-1 alternating Mamba / attention / latent-MoE decoder, one sublayer per layer (BF16; no mainline llama.cpp graph)",
+    components=[
+        {
+            "name": "attn",
+            "label": "Mamba out_proj / attention linear_proj",
+            "gguf_suffixes": [".attn_output.weight", ".ssm_out.weight"],
+            "safetensors_patterns": [
+                r"^model\.decoder\.layers\.(\d+)\.(?:mixer\.out_proj|self_attention\.linear_proj)\.weight$",
+            ],
+        },
+        {
+            "name": "mlp",
+            "label": "shared_experts linear_fc2",
+            "gguf_suffixes": [".ffn_down_shexp.weight", ".ffn_down.weight"],
+            "safetensors_patterns": [r"^model\.decoder\.layers\.(\d+)\.mlp\.shared_experts\.linear_fc2\.weight$"],
+        },
+        _latent_up(
+            ".ffn_latent_up.weight",
+            r"^model\.decoder\.layers\.(\d+)\.mlp\.fc2_latent_proj\.weight$",
+            "fc2_latent_proj (latent experts -> residual)",
+        ),
+    ],
+    default_modes=_ENABLE_THINKING_MODES,
+))
+
+# `model.relay` is an affine d x d map applied to the residual stream after layer 43, so directions measured
+# before and after it live in different bases. Keep the per-layer `local` basis; do not SVD across the relay.
+PRESETS.register("quokka", ArchPreset(
+    name="quokka",
+    arch="quokka",
+    description="Matilda Quokka 1 hybrid linear/full-attention dense Transformer with a mid-stack residual relay (BF16; no mainline llama.cpp graph)",
+    components=[
+        _std_attn(extra_gguf=[".ssm_out.weight"], label="linear_attn out_proj / self_attn o_proj"),
+        _std_mlp(label="mlp down_proj"),
+    ],
+    default_modes=_ENABLE_THINKING_MODES,
+    default_basis_spec="local",
+))
+
+PRESETS.register("bienenelfe1", ArchPreset(
+    name="bienenelfe1",
+    arch="bienenelfe1",
+    description="Bienenelfe-Mini MoE with sandwich post-norms (FP8 64x64 blocks)",
+    components=[
+        _std_attn(
+            post_norm_gguf=".post_attention_norm.weight",
+            post_norm_st=_LAYERS_ST + r"post_attn_norm\.weight$",
+            label="attn o_proj (gain-corrected)",
+        ),
+        _std_mlp(
+            post_norm_gguf=".post_ffw_norm.weight",
+            post_norm_st=_LAYERS_ST + r"post_ffn_norm\.weight$",
+            label="shared_experts down_proj (gain-corrected)",
+        ),
+        _std_exp(
+            post_norm_gguf=".post_ffw_norm.weight",
+            post_norm_st=_LAYERS_ST + r"post_ffn_norm\.weight$",
+            label="routed experts down_proj (gain-corrected)",
+        ),
+    ],
+    use_post_norm_gains=True,
+    default_modes=_ENABLE_THINKING_MODES,
+))
+
+PRESETS.register("clover-moe", ArchPreset(
+    name="clover-moe",
+    arch="clover_moe",
+    description="Clover-35B-A3B block-diffusion MoE with hybrid linear/full attention and stacked experts (BF16)",
+    components=[
+        _std_attn(extra_gguf=[".ssm_out.weight"], label="linear_attn out_proj / self_attn o_proj"),
+        _std_mlp(label="shared_expert down_proj"),
+        _std_exp(label="routed experts down_proj (stacked)"),
+    ],
+    default_modes=_ENABLE_THINKING_MODES,
+))
+
+# Layers 12/14/16/18/20 also add a constant `moe.reasoning_effort_steering` vector, which is not edited.
+PRESETS.register("raon1", ArchPreset(
+    name="raon1",
+    arch="raon1",
+    description="Raon-1-mini MoE with manifold hyper-connections (BF16 + MXFP8 routed experts)",
+    components=[
+        _std_attn(label="self_attn o_proj"),
+        _std_mlp(
+            extra_st=[_LAYERS_ST + r"moe\.shared_experts\.down_proj\.weight$"],
+            label="shared_experts / layer-0 dense down_proj",
+        ),
+        _std_exp(
+            extra_st=[_LAYERS_ST + r"moe\.experts\.\d+\.down_proj\.weight$"],
+            label="routed experts down_proj",
+        ),
+    ],
+    capture_points_mode="hyper_connection",
+    default_modes=_ENABLE_THINKING_MODES,
+))
+
+# `per_layer_input_gate.projection` is an additional per-layer residual writer that is not edited.
+PRESETS.register("raon1-nano", ArchPreset(
+    name="raon1-nano",
+    arch="raon1_nano",
+    description="Raon-1-nano dense Transformer with manifold hyper-connections and per-layer inputs (BF16; no mainline llama.cpp graph)",
+    components=[
+        _std_attn(label="self_attn o_proj"),
+        _std_mlp(label="mlp down_proj"),
+    ],
+    capture_points_mode="hyper_connection",
+    default_modes=_ENABLE_THINKING_MODES,
+))
+
+PRESETS.register("ricursive", ArchPreset(
+    name="ricursive",
+    arch="ricursive",
+    description="Ripple-65B dense Transformer with gated attention and sandwich post-norms (BF16)",
+    components=[
+        _std_attn(
+            post_norm_gguf=".post_attention_norm.weight",
+            post_norm_st=_SANDWICH_ATTN_NORM_ST,
+            label="attn o_proj (gain-corrected)",
+        ),
+        _std_mlp(
+            post_norm_gguf=".post_ffw_norm.weight",
+            post_norm_st=_SANDWICH_FFW_NORM_ST,
+            label="mlp down_proj (gain-corrected)",
+        ),
+    ],
+    use_post_norm_gains=True,
+    # The template has no thinking switch: the assistant header is followed by the tail below.
+    default_modes={
+        "chat": {"tail": "<think>\n\n</think>\n\n"},
+        "think": {"tail": "<think>\n"},
+    },
+))
+
+# The routed experts ship as compressed-tensors `weight_packed` MXFP4, which the baker cannot rewrite.
+PRESETS.register("minimax-m3", ArchPreset(
+    name="minimax-m3",
+    arch="minimax-m3",
+    description="MiniMax-M3.1-Flash sparse MoE (MXFP8 attention + shared experts; packed MXFP4 routed experts left untouched)",
+    components=[
+        _std_attn(label="self_attn o_proj"),
+        _std_mlp(
+            extra_st=[_LAYERS_ST + r"block_sparse_moe\.shared_experts\.down_proj\.weight$"],
+            label="shared_experts / layers 0-2 dense down_proj",
+        ),
+    ],
+    end_think_token="</mm:think>",
+    default_modes={
+        "chat": {"tail": "</mm:think>"},
+        "think": {"tail": "<mm:think>"},
+    },
+))
+
+PRESETS.register("ernie5_5_moe", ArchPreset(
+    name="ernie5_5_moe",
+    arch="ernie5_5_moe",
+    description="ERNIE 5.5 Flash latent MoE with hyper-connections (FP8 UE8M0 128x128 + MXFP4 experts; no mainline llama.cpp graph)",
+    components=[
+        _std_attn(label="self_attn o_proj"),
+        _std_mlp(
+            extra_st=[_LAYERS_ST + r"block_sparse_moe\.shared_experts\.w2\.weight$"],
+            label="shared_experts w2 / layer-0 dense down_proj",
+        ),
+        _latent_up(
+            ".ffn_latent_up.weight",
+            _LAYERS_ST + r"block_sparse_moe\.fc2_latent_proj\.weight$",
+            "fc2_latent_proj (latent experts -> residual)",
+        ),
+    ],
+    capture_points_mode="hyper_connection",
+    end_think_token="</ernie:think>",
+    default_modes=_ENABLE_THINKING_MODES,
+))
+
+PRESETS.register("inkling2", ArchPreset(
+    name="inkling2",
+    arch="inkling2",
+    description="Inkling-2-Small MoE with NVFP4 stacked experts and BF16 attention",
+    components=[dict(c) for c in PRESETS.get("inkling2_loop").components],
+    end_think_token="<|content_text|>",
+    request_special_tokens=True,
+    default_modes=PRESETS.get("inkling2_loop").default_modes,
+))
+
+# 26 prelude + 28 looped (x2) + 24 coda layers. Capture sees each physical layer's first pass.
+PRESETS.register("glm-loop", ArchPreset(
+    name="glm-loop",
+    arch="glm-loop",
+    description="GLM-5.4 partially looped MoE (28 of 78 layers run twice; FP8 UE8M0 / BF16)",
+    components=[
+        _std_attn(label="attn o_proj"),
+        _std_mlp(label="shared-expert / dense down_proj"),
+    ],
+    # The generation prompt always opens `<think>`, so chat mode closes it immediately.
+    default_modes={
+        "chat": {"template_kwargs": {"reasoning_effort": "low"}, "tail": "</think>"},
+        "think": {"template_kwargs": {"reasoning_effort": "high"}},
+    },
+    default_basis_spec="auto",
+))
+
+PRESETS.register("hy_v4", ArchPreset(
+    name="hy_v4",
+    arch="hy_v4",
+    description="Hy4 multimodal MoE with hyper-connections and stacked experts (BF16)",
+    components=[
+        _std_attn(label="attn o_proj"),
+        _std_mlp(label="shared_experts / layer-0 dense down_proj"),
+        _std_exp(label="routed experts down_proj (stacked)"),
+    ],
+    capture_points_mode="hyper_connection",
+    end_think_token="</think:opensource>",
+    default_modes={
+        "chat": {"template_kwargs": {"reasoning_effort": "no_think"}},
+        "think": {"template_kwargs": {"reasoning_effort": "high"}},
+    },
+))
+
+# One layout, three GGUF architectures. Kimi-Linear has no latent up-projection, so `rup` drops out on inspection.
+for _kimi_name, _kimi_desc in (
+    ("kimi-linear", "Kimi-Linear KDA/MLA hybrid MoE"),
+    ("kimi-k3", "Kimi-K3 KDA/MLA hybrid latent MoE with attention residuals"),
+    ("kimi-k31", "Kimi-K3.1-Pro KDA/MLA hybrid latent MoE with attention residuals (MXFP4 latent experts)"),
+):
+    PRESETS.register(_kimi_name, ArchPreset(
+        name=_kimi_name,
+        arch=_kimi_name,
+        description=_kimi_desc,
+        components=[
+            _std_attn(label="KDA / MLA self_attn o_proj"),
+            _std_mlp(
+                extra_st=[_LAYERS_ST + r"block_sparse_moe\.shared_experts\.down_proj\.weight$"],
+                label="shared_experts / layer-0 dense down_proj",
+            ),
+            *(
+                [_std_exp(
+                    extra_st=[_LAYERS_ST + r"block_sparse_moe\.experts\.\d+\.down_proj\.weight$"],
+                    label="routed experts down_proj",
+                )]
+                if _kimi_name == "kimi-linear"
+                else [_latent_up(
+                    ".ffn_routed_up.weight",
+                    _LAYERS_ST + r"block_sparse_moe\.routed_expert_up_proj\.weight$",
+                    "routed_expert_up_proj (latent experts -> residual)",
+                )]
+            ),
+        ],
+        **({} if _kimi_name == "kimi-linear" else {
+            # K3 ships a Python encoder instead of a Jinja template; tails follow its assistant header.
+            "end_think_token": "<|close|>think<|sep|>",
+            "request_special_tokens": True,
+            "default_modes": {
+                "chat": {"tail": "<|open|>response<|sep|>"},
+                "think": {"tail": "<|open|>think<|sep|>"},
+            },
+        }),
+    ))
+
+PRESETS.register("lfm3", ArchPreset(
+    name="lfm3",
+    arch="lfm3",
+    description="Liquid AI LFM3 hybrid short-conv + attention Transformer with sandwich post-norms (BF16)",
+    components=[
+        _std_attn(
+            extra_gguf=[".shortconv.out_proj.weight"],
+            extra_st=[r"^model\.layers\.(\d+)\.(?:self_attn|conv)\.out_proj\.weight$"],
+            post_norm_gguf=".post_attention_norm.weight",
+            post_norm_st=r"^model\.layers\.(\d+)\.post_operator_norm\.weight$",
+            label="self_attn o_proj / conv out_proj (gain-corrected)",
+        ),
+        _std_mlp(
+            extra_st=[r"^model\.layers\.(\d+)\.feed_forward\.w2\.weight$"],
+            post_norm_gguf=".post_ffw_norm.weight",
+            post_norm_st=r"^model\.layers\.(\d+)\.post_ffn_norm\.weight$",
+            label="feed_forward w2 (gain-corrected)",
+        ),
+    ],
+    use_post_norm_gains=True,
+    default_modes=_ENABLE_THINKING_MODES,
+))
+
+PRESETS.register("spark2_5", ArchPreset(
+    name="spark2_5",
+    arch="spark2_5",
+    description="iFlytek Spark-X2.6-4B dense Transformer (self_attn.out_proj layout, BF16)",
+    components=[
+        _std_attn(extra_st=[r"^model\.layers\.(\d+)\.self_attn\.out_proj\.weight$"], label="self_attn out_proj"),
+        _std_mlp(label="mlp down_proj"),
+    ],
+    default_modes=_ENABLE_THINKING_MODES,
+))
+
+# The loop conditioning / seam / state-update modules are not edited.
+PRESETS.register("dory2", ArchPreset(
+    name="dory2",
+    arch="dory2",
+    description="NVIDIA Nemotron-Labs Dory2.0 looped Mamba-2 / attention / MLP hybrid, one mixer per layer (BF16; no mainline llama.cpp graph)",
+    components=[
+        {
+            "name": "attn",
+            "label": "mixer writer (mamba / attn / mlp)",
+            "gguf_suffixes": [".attn_output.weight", ".ssm_out.weight", ".ffn_down.weight"],
+            "safetensors_patterns": [
+                r"^(?:model|backbone)\.layers\.(\d+)\.mixer\.(?:out_proj|o_proj|down_proj)\.weight$",
+            ],
+        },
+    ],
+    default_modes=_ENABLE_THINKING_MODES,
+    default_basis_spec="auto",
+))
+
+PRESETS.register("muse-glimmer", ArchPreset(
+    name="muse-glimmer",
+    arch="muse-glimmer",
+    description="Muse-Glimmer-1.5 dense multimodal Transformer with sandwich post-norms (BF16)",
+    components=[
+        _std_attn(
+            post_norm_gguf=".post_attention_norm.weight",
+            post_norm_st=_SANDWICH_ATTN_NORM_ST,
+            label="attn o_proj (gain-corrected)",
+        ),
+        _std_mlp(
+            post_norm_gguf=".post_ffw_norm.weight",
+            post_norm_st=_SANDWICH_FFW_NORM_ST,
+            label="mlp down_proj (gain-corrected)",
+        ),
+    ],
+    use_post_norm_gains=True,
+    end_think_token="<|eom|>",
+    request_special_tokens=True,
+    default_modes={
+        "chat": {"tail": " to=user<|message|>"},
+        "think": {"tail": " to=self<|message|>"},
+    },
+    # Its reasoning refuses in the third person ("We must refuse ... disallowed").
+    default_extra_markers=(
+        "must refuse", "should refuse", "need to refuse", "have to refuse", "we refuse", "disallowed",
+        "must not provide", "we can't help",
+    ),
+))
+
+# The checkpoint numbers attention and FFN sublayers separately (72 / 92); llama.cpp folds each
+# attention + FFN pair into one block (40 / 52). Edits use block indices and the baker maps them back.
+PRESETS.register("nemochonk", ArchPreset(
+    name="nemochonk",
+    arch="nemochonk",
+    description="Mistral / NVIDIA NemoChonk hybrid latent MoE with hyper-connections (Nano 95B-A7B, Flash 422B-A24B; consolidated layout)",
+    components=[
+        {
+            "name": "attn",
+            "label": "GDP / MQA attention wo",
+            "gguf_suffixes": [".attn_output.weight"],
+            "safetensors_patterns": [r"^layers\.(\d+)\.attention\.wo\.weight$"],
+        },
+        {
+            "name": "mlp",
+            "label": "shared_experts w2 / dense ffn w2",
+            "gguf_suffixes": [".ffn_down_shexp.weight", ".ffn_down.weight"],
+            "safetensors_patterns": [r"^layers\.(\d+)\.(?:shared_experts|ffn\.ffn)\.w2\.weight$"],
+        },
+        _latent_up(
+            ".ffn_latent_up.weight",
+            r"^layers\.(\d+)\.routed_expert_up_proj\.weight$",
+            "routed_expert_up_proj (latent experts -> residual)",
+        ),
+    ],
+    capture_points_mode="hyper_connection",
+    end_think_token="[/THINK]",
+    index_filename="consolidated.safetensors.index.json",
+    default_modes={
+        "chat": {"template_kwargs": {"reasoning_effort": "low"}},
+        "think": {"template_kwargs": {"reasoning_effort": "high"}},
+    },
+))
+
 ARCH_TO_PRESET: Dict[str, str] = {
     # Llama & standard HF dense/VLM families
     "llama": "llama",
@@ -1131,6 +1530,66 @@ ARCH_TO_PRESET: Dict[str, str] = {
     "inkling2_loop_text": "inkling2_loop",
     "inkling2loopforconditionalgeneration": "inkling2_loop",
     "hyv4flashforconditionalgeneration": "hy_v4_flash",
+    # December 2026 architectures
+    "eka_v1": "eka",
+    "ekav1forcausallm": "eka",
+    "eka-1": "eka",
+    "quokkaforconditionalgeneration": "quokka",
+    "quokkaforcausallm": "quokka",
+    "quokka_text": "quokka",
+    "bienenelfe1forcausallm": "bienenelfe1",
+    "bienenelfe": "bienenelfe1",
+    "bienenelfe-mini": "bienenelfe1",
+    "clover_moe": "clover-moe",
+    "clovermoemodellm": "clover-moe",
+    "clover": "clover-moe",
+    "raon1_mini": "raon1",
+    "raon1-mini": "raon1",
+    "raon1miniforcausallm": "raon1",
+    "raon1_nano": "raon1-nano",
+    "raon1nanoforcausallm": "raon1-nano",
+    "ricursiveforcausallm": "ricursive",
+    "ripple": "ricursive",
+    "minimax_m3": "minimax-m3",
+    "minimax_m3_vl": "minimax-m3",
+    "minimaxm3sparseforcausallm": "minimax-m3",
+    "minimaxm3sparseforconditionalgeneration": "minimax-m3",
+    "minimax-m3.1": "minimax-m3",
+    "minimax_m31": "minimax-m3",
+    "ernie5_5-moe": "ernie5_5_moe",
+    "ernie5.5": "ernie5_5_moe",
+    "ernie5_5_moeforcausallm": "ernie5_5_moe",
+    "inkling2_text": "inkling2",
+    "inkling2forconditionalgeneration": "inkling2",
+    "glm_loop": "glm-loop",
+    "glm_loop_text": "glm-loop",
+    "glmloopforconditionalgeneration": "glm-loop",
+    "glm-5.4": "glm-loop",
+    "glm5.4": "glm-loop",
+    "hy-v4": "hy_v4",
+    "hy_v4_vl": "hy_v4",
+    "hyv4vlforconditionalgeneration": "hy_v4",
+    "hyv4forcausallm": "hy_v4",
+    "hy4": "hy_v4",
+    "kimi_linear": "kimi-linear",
+    "kimilinearforcausallm": "kimi-linear",
+    "kimi_k3": "kimi-k3",
+    "kimik3forconditionalgeneration": "kimi-k3",
+    "kimi_k31": "kimi-k31",
+    "kimik31forconditionalgeneration": "kimi-k31",
+    "kimi-k3.1": "kimi-k31",
+    "lfm3forcausallm": "lfm3",
+    "spark2-5": "spark2_5",
+    "spark2_5forcausallm": "spark2_5",
+    "spark-x2.6": "spark2_5",
+    "dory2forcausallm": "dory2",
+    "nemotron-dory2": "dory2",
+    "muse_glimmer": "muse-glimmer",
+    "muse_glimmer_text": "muse-glimmer",
+    "museglimmerforconditionalgeneration": "muse-glimmer",
+    "mistral_large5": "nemochonk",
+    "mistral-large5": "nemochonk",
+    "nemochonkforcausallm": "nemochonk",
 }
 
 
@@ -1249,7 +1708,7 @@ class InspectionReport:
                 comps.append(ComponentConfig(
                     name="rup",
                     label="routed_expert_up_proj",
-                    gguf_suffixes=[".ffn_routed_up.weight"],
+                    gguf_suffixes=[".ffn_routed_up.weight", ".ffn_latent_up.weight"],
                     safetensors_patterns=[r"^model\.(?:language_model\.)?layers\.(\d+)\.mlp\.routed_expert_up_proj\.weight$"],
                     post_norm_gguf_suffix=".post_ffw_norm.weight" if self.has_sandwich_norms else None,
                     post_norm_safetensors_pattern=_SANDWICH_FFW_NORM_ST if self.has_sandwich_norms else None,
@@ -1279,7 +1738,8 @@ class InspectionReport:
             n_embd=self.n_embd,
             preset=self.suggested_preset,
             components=comps,
-            use_post_norm_gains=self.has_sandwich_norms,
+            use_post_norm_gains=self.has_sandwich_norms or (preset is not None and preset.use_post_norm_gains),
+            capture_points_mode=preset.capture_points_mode if preset is not None else "auto",
             index_filename=self.index_filename,
             scale_suffix=self.scale_suffix,
             ue8m0_scales=self.ue8m0_scales,
@@ -1351,7 +1811,7 @@ def inspect_gguf(path: str | Path) -> InspectionReport:
             detected.setdefault("mlp", []).append(name)
         elif rest == "ffn_down_exps.weight":
             detected.setdefault("exp", []).append(name)
-        elif rest == "ffn_routed_up.weight":
+        elif rest in ("ffn_routed_up.weight", "ffn_latent_up.weight"):
             detected.setdefault("rup", []).append(name)
         elif rest == "post_attention_norm.weight":
             has_post_attn = True
@@ -1393,13 +1853,21 @@ def inspect_gguf(path: str | Path) -> InspectionReport:
 
 def inspect_safetensors_dir(model_dir: str | Path) -> InspectionReport:
     """Inspect a Hugging Face or Mistral consolidated safetensors checkpoint directory."""
-    from lucid.edit.safetensors_io import discover_weight_map, read_safetensors_header
+    from lucid.edit.safetensors_io import (
+        NON_DECODER_TENSOR,
+        discover_weight_map,
+        hybrid_sublayer_blocks,
+        read_safetensors_header,
+    )
 
     d = Path(model_dir)
     index_name, weight_map = discover_weight_map(d)
 
     cfg_path = d / "config.json"
     cfg_json: Dict[str, Any] = json.loads(cfg_path.read_text(encoding="utf-8")) if cfg_path.exists() else {}
+    if not cfg_json and (d / "params.json").exists():
+        # Mistral consolidated checkpoints ship params.json instead of config.json
+        cfg_json = json.loads((d / "params.json").read_text(encoding="utf-8"))
     text_cfg = cfg_json.get("text_config", cfg_json)
 
     arch = str(
@@ -1407,6 +1875,10 @@ def inspect_safetensors_dir(model_dir: str | Path) -> InspectionReport:
         or cfg_json.get("model_type")
         or (cfg_json.get("architectures") or ["unknown"])[0]
     )
+    outer_arch = str(cfg_json.get("model_type") or "")
+    if arch == "kimi_linear" and outer_arch.startswith("kimi_k3"):
+        # Kimi-K3.x reuses the kimi_linear text config but has its own graph and latent MoE writer
+        arch = outer_arch
     n_layer = int(
         text_cfg.get("num_hidden_layers")
         or text_cfg.get("n_layers")
@@ -1421,6 +1893,13 @@ def inspect_safetensors_dir(model_dir: str | Path) -> InspectionReport:
         or text_cfg.get("d_model")
         or 0
     )
+    n_ckpt_layer = n_layer
+    sublayer_blocks = hybrid_sublayer_blocks(d)
+    if sublayer_blocks:
+        n_ckpt_layer = len(sublayer_blocks)
+        n_layer = max(sublayer_blocks) + 1
+        if arch == "unknown":
+            arch = "nemochonk"
 
     # Read first shard header (plus any shard with layer 0) for dtype & scale inference
     shards = sorted(set(weight_map.values()))
@@ -1446,9 +1925,15 @@ def inspect_safetensors_dir(model_dir: str | Path) -> InspectionReport:
     has_mova_v_experts = False
     has_hyper_connections = False
     has_softmax_offset = False
+    has_packed_experts = False
     for name in weight_map:
-        if name.startswith("mtp."):
+        if NON_DECODER_TENSOR.match(name):
             continue
+        m_layer = re.search(r"(?:^|\.)(?:layers|h)\.(\d+)\.", name)
+        if m_layer and n_ckpt_layer and int(m_layer.group(1)) >= n_ckpt_layer:
+            continue  # MTP / next-token layers appended after the decoder stack
+        if name.endswith(".weight_packed") and ".experts." in name:
+            has_packed_experts = True
         if name.endswith("_scale_inv"):
             scale_suffix = "_scale_inv"
         elif name.endswith(".qscale_weight"):
@@ -1456,32 +1941,31 @@ def inspect_safetensors_dir(model_dir: str | Path) -> InspectionReport:
         elif name.endswith(".scale") and scale_suffix is None and (name[:-6] + ".weight") in weight_map:
             scale_suffix = ".scale"
 
-        if "post_attention_layernorm" in name or "post_self_attn_layernorm" in name or "post_attention_norm" in name or name.endswith(".self_attn.post_proj_norm.weight"):
+        if "post_attention_layernorm" in name or "post_self_attn_layernorm" in name or "post_attention_norm" in name or "post_attn_norm" in name or "post_operator_norm" in name or name.endswith(".self_attn.post_proj_norm.weight"):
             has_post_attn = True
         if "post_feedforward_layernorm" in name or "post_mlp_layernorm" in name or "post_ffn_norm" in name or name.endswith(".mlp.combine_output_norm.weight"):
             has_post_ffw = True
         if ".self_attn.v_experts." in name or ".self_attn.v_router." in name:
             has_mova_v_experts = True
-        if ".attn_hyper_connection." in name or ".mlp_hyper_connection." in name:
+        if re.search(r"\.(?:(?:self_)?attn_hyper_connection|self_attention_hyper_connection|mlp_hyper_connection|hc_(?:attn|mlp)_layer|(?:self_attn|mlp)_raon_mhc)\.", name):
             has_hyper_connections = True
         if name.endswith(".self_attn.softmax_offset"):
             has_softmax_offset = True
 
-        m_layer = re.search(r"(?:^|\.)(?:layers|h)\.(\d+)\.", name)
         if m_layer:
             max_layer = max(max_layer, int(m_layer.group(1)))
 
         if re.search(
             r"(?:self_attn\.(?:o_proj|out_proj|dense)|linear_attn\.(?:out_proj|o_proj)|mamba\.out_proj|conv\.out_proj|"
             r"mixer\.(?:o_proj|out_proj)|attn\.attention\.out_proj|attention\.(?:o_proj|dense|wo)|"
-            r"self_attention\.dense|attn\.wo_b|attn\.wo_ud)\.weight$",
+            r"self_attention\.(?:dense|linear_proj)|attn\.wo_b|attn\.wo_ud)\.weight$",
             name,
         ):
             detected.setdefault("attn", []).append(name)
             if not n_embd and name in sample_headers:
                 n_embd = int(sample_headers[name]["shape"][0])
         elif re.search(
-            r"(?:(?:shared_experts?\.down_proj|shared_experts\.w2|feed_forward\.(?:w2|down_proj|down)|"
+            r"(?:(?:shared_experts?\.down_proj|shared_experts\.(?:w2|linear_fc2)|ffn\.w2|feed_forward\.(?:w2|down_proj|down)|"
             r"shared_mlp\.output_linear|mixer\.(?:down_proj|shared_experts?\.down_proj)|"
             r"mlp\.(?:down_proj|dense_4h_to_h|fc2|c_proj))\.weight|feed_forward\.shared_down_proj(?:\.weight)?)$",
             name,
@@ -1493,15 +1977,17 @@ def inspect_safetensors_dir(model_dir: str | Path) -> InspectionReport:
             name,
         ):
             detected.setdefault("exp", []).append(name)
-        elif re.search(r"routed_expert_up_proj\.weight$", name):
+        elif re.search(r"(?:routed_expert_up_proj|fc2_latent_proj)\.weight$", name):
             detected.setdefault("rup", []).append(name)
 
     if not n_layer and max_layer >= 0:
         n_layer = max_layer + 1
 
     quant_cfg = cfg_json.get("quantization_config") or text_cfg.get("quantization_config") or {}
-    if quant_cfg.get("use_ue8m0_for_qscales") or any(
-        k.endswith((".scale", ".qscale_weight", "_scale")) and v.get("dtype") in ("F8_E8M0", "U8")
+    if not quant_cfg:
+        quant_cfg = cfg_json.get("quantization") or {}
+    if quant_cfg.get("use_ue8m0_for_qscales") or str(quant_cfg.get("scale_fmt", "")).lower() == "ue8m0" or any(
+        k.endswith((".scale", ".qscale_weight", "_scale", "_scale_inv")) and v.get("dtype") in ("F8_E8M0", "U8")
         for k, v in sample_headers.items()
     ):
         ue8m0 = True
@@ -1572,6 +2058,28 @@ def inspect_safetensors_dir(model_dir: str | Path) -> InspectionReport:
         warnings.append(
             f"Looped Transformer detected (num_loops={num_loops}): {n_layer} physical layers run {n_layer * num_loops} "
             f"logical steps; using global SVD basis ('auto') across all loop passes."
+        )
+    partial_loops = int(text_cfg.get("loop_cycles") or text_cfg.get("n_recurrent_loops") or 1)
+    if partial_loops > 1:
+        n_looped = int(text_cfg.get("loop_layers") or text_cfg.get("n_recurrent_layers") or 0)
+        warnings.append(
+            f"Partially looped Transformer detected ({n_looped} of {n_layer} layers run {partial_loops} times): "
+            f"directions are captured on the first pass, and each looped layer's edit applies to every pass."
+        )
+    if any(re.search(r"(?:^|\.)relay\.weight$", n) for n in weight_map):
+        warnings.append(
+            "Mid-stack residual relay detected: directions before and after it live in different bases. "
+            "Keep basis_spec='local' or restrict an SVD layer range to one side of the relay."
+        )
+    if has_packed_experts:
+        warnings.append(
+            "Routed experts are stored as packed MXFP4 (`weight_packed`), which the baker cannot rewrite: "
+            "only the other residual writers will be edited."
+        )
+    if sublayer_blocks:
+        warnings.append(
+            f"Checkpoint numbers {n_ckpt_layer} attention/FFN sublayers; n_layer={n_layer} counts llama.cpp blocks. "
+            f"The baker maps blocks back to checkpoint sublayers."
         )
     if has_post_attn and has_post_ffw:
         warnings.append("Detected sandwich post-norms: enable use_post_norm_gains=True.")

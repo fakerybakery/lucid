@@ -97,6 +97,7 @@ def find_decoder_layers(model: Any) -> Any:
         ("language_model", "layers"),
         ("model", "layers"),
         ("model", "llm", "layers"),
+        ("model", "decoder", "layers"),
         ("backbone", "layers"),
         ("gpt_neox", "layers"),
         ("transformer", "encoder", "layers"),

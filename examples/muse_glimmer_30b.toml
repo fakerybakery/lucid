@@ -1,0 +1,57 @@
+# Recipe for meta-models/Muse-Glimmer-1.5-30B (dense, BF16 or GGUF).
+# Based on the mrfakename/Muse-Glimmer-1.5-30B-abliterated run:
+#   chat 3/100 and think 0/100 refusals on the baked Q8_0 (original: 99 and 99), first-token KL 0.13.
+#
+# Architecture: 52 layers, sandwich post-norms. The learned post-norm gains sit between each writer and
+# the residual stream, so the preset maps the basis through them (`use_post_norm_gains`).
+# Chat and think mode refuse along clearly different directions, hence the joint SVD; k=2 shipped.
+#
+# llama.cpp: mainline supports the text model without a patch (tested at 58a8fd5).
+#
+# Quick start:
+#   lucid run ./Muse-Glimmer-1.5-30B \
+#     --gguf ./Muse-Glimmer-1.5-30B-Q8_0.gguf \
+#     -o ./Muse-Glimmer-1.5-30B-abliterated \
+#     --config examples/muse_glimmer_30b.toml
+
+[model]
+name = "Muse-Glimmer-1.5-30B"
+preset = "muse-glimmer"
+n_layer = 52
+n_embd = 6656
+layer_lo = 0
+layer_hi = 52
+source_repo = "meta-models/Muse-Glimmer-1.5-30B"
+use_post_norm_gains = true
+
+[prompts]
+arms = ["en"]
+end_think_token = "<|eom|>"
+
+# The recipient tag picks the mode: `to=user` answers directly, `to=self` reasons first.
+[prompts.modes.chat]
+tail = " to=user<|message|>"
+
+[prompts.modes.think]
+tail = " to=self<|message|>"
+
+[directions]
+method = "diff_means"
+biproject = true
+basis_spec = "svd:4:37-91/2:chat,think"
+
+[search]
+n_trials = 40
+kl_budget = 0.15
+search_n = 100
+# Reasoning rarely finishes this early; the reasoning text itself is judged.
+think_n = 50
+think_predict = 160
+norm_preserving = false
+
+[verify]
+n_predict = 384
+think_predict = 768
+
+[bake]
+norm_preserving = false

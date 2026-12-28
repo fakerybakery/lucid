@@ -34,7 +34,9 @@ from lucid.edit.dtypes import (
 )
 from lucid.edit.rounding import bf16_diffuse, round_to_grid
 from lucid.edit.safetensors_io import (
+    NON_DECODER_TENSOR,
     discover_weight_map,
+    hybrid_sublayer_blocks,
     read_safetensors_header,
     read_tensor_bytes,
     write_tensor_bytes,
@@ -51,6 +53,8 @@ DEFAULT_SAFETENSORS_PATTERNS: Dict[str, List[str]] = {
         r"^gpt_neox\.layers\.(\d+)\.attention\.dense\.weight$",
         r"^model\.llm\.layers\.(\d+)\.attn\.wo_ud\.weight$",
         r"^layers\.(\d+)\.(?:attn\.wo_b|attention\.wo)\.weight$",
+        r"^model\.decoder\.layers\.(\d+)\.(?:mixer\.out_proj|self_attention\.linear_proj)\.weight$",
+        r"^model\.layers\.(\d+)\.mixer\.(?:o_proj|out_proj|down_proj)\.weight$",
     ],
     "mlp": [
         r"^(?:model\.(?:language_model\.)?|language_model\.(?:model\.)?)layers\.(\d+)\.(?:mlp|feed_forward)\.(?:shared_experts?\.down_proj|down_proj)\.weight$",
@@ -59,18 +63,34 @@ DEFAULT_SAFETENSORS_PATTERNS: Dict[str, List[str]] = {
         r"^transformer\.encoder\.layers\.(\d+)\.mlp\.dense_4h_to_h\.weight$",
         r"^transformer\.h\.(\d+)\.mlp\.(?:dense_4h_to_h|c_proj)\.weight$",
         r"^gpt_neox\.layers\.(\d+)\.mlp\.dense_4h_to_h\.weight$",
-        r"^layers\.(\d+)\.(?:ffn\.shared_experts\.w2|ffn\.w2|shared_experts\.w2|feed_forward\.w2)\.weight$",
+        r"^layers\.(\d+)\.(?:ffn\.shared_experts\.w2|ffn\.w2|ffn\.ffn\.w2|shared_experts\.w2|feed_forward\.w2)\.weight$",
+        r"^(?:model\.(?:language_model\.)?|language_model\.(?:model\.)?)layers\.(\d+)\.(?:(?:moe|block_sparse_moe)\.shared_experts\.down_proj|block_sparse_moe\.shared_experts\.w2)\.weight$",
+        r"^model\.decoder\.layers\.(\d+)\.mlp\.shared_experts\.linear_fc2\.weight$",
     ],
     "exp": [
         r"^(?:model\.(?:language_model\.)?|language_model\.(?:model\.)?)layers\.(\d+)\.(?:(?:mlp|feed_forward)\.experts\.\d+\.down_proj|(?:block_sparse_moe|feed_forward)\.experts\.\d+\.w2|block_sparse_moe\.output_linear)\.weight$",
         r"^(?:model\.(?:language_model\.)?|language_model\.(?:model\.)?)layers\.(\d+)\.(?:(?:mlp|feed_forward)\.)?experts\.down_proj(?:\.weight)?$",
         r"^backbone\.layers\.(\d+)\.mixer\.experts\.\d+\.down_proj\.weight$",
         r"^model\.llm\.layers\.(\d+)\.mlp\.experts\.w2_weight$",
+        r"^(?:model\.(?:language_model\.)?|language_model\.(?:model\.)?)layers\.(\d+)\.(?:moe|block_sparse_moe)\.experts\.\d+\.down_proj\.weight$",
     ],
     "rup": [
-        r"^(?:model\.(?:language_model\.)?|language_model\.(?:model\.)?)layers\.(\d+)\.mlp\.routed_expert_up_proj\.weight$",
+        r"^(?:model\.(?:language_model\.)?|language_model\.(?:model\.)?)layers\.(\d+)\.(?:mlp|block_sparse_moe)\.(?:routed_expert_up_proj|fc2_latent_proj)\.weight$",
+        r"^model\.decoder\.layers\.(\d+)\.mlp\.fc2_latent_proj\.weight$",
+        r"^layers\.(\d+)\.routed_expert_up_proj\.weight$",
     ],
 }
+
+
+# Any tensor of an attention-type / FFN-type sublayer. Hybrid stacks (EKA-1, NemoChonk) have layers with
+# only one of the two, so a strength on the absent one is a no-op rather than a coverage error.
+_ATTN_SUBLAYER = re.compile(
+    r"(?:^|\.)layers\.(\d+)\.(?:self_attn|linear_attn|self_attention|attention|attn|mixer|mamba|conv)\."
+)
+_FFN_SUBLAYER = re.compile(
+    r"(?:^|\.)layers\.(\d+)\.(?:mlp|ffn|feed_forward|moe|block_sparse_moe|experts|shared_experts|shared_mlp|"
+    r"routed_expert_\w+)\."
+)
 
 
 @dataclass
@@ -142,15 +162,37 @@ def find_bake_targets(
 
     targets: List[Tuple[str, int, int, float]] = []
     present_slots: set[Tuple[int, int]] = set()
+    # Split-sublayer checkpoints: translate checkpoint layer numbers to the edit's llama.cpp blocks
+    blocks = hybrid_sublayer_blocks(model_dir)
+    if blocks and max(blocks) + 1 != edit.n_layer:
+        if len(blocks) != edit.n_layer:
+            raise ValueError(
+                f"EditSpec has {edit.n_layer} layers, but the checkpoint has {max(blocks) + 1} blocks "
+                f"({len(blocks)} sublayers)"
+            )
+        blocks = None  # already indexed by checkpoint sublayer
+
+    def _to_edit_layer(il: int) -> Optional[int]:
+        if blocks:
+            return blocks[il] if il < len(blocks) else None
+        return il if il < edit.n_layer else None
+
+    sublayers: Dict[str, set[int]] = {"attn": set(), "ffn": set()}
     for name in weight_map:
+        for kind, sub_pat in (("attn", _ATTN_SUBLAYER), ("ffn", _FFN_SUBLAYER)):
+            m_sub = None if NON_DECODER_TENSOR.match(name) else sub_pat.search(name)
+            if m_sub:
+                sub_il = _to_edit_layer(int(m_sub.group(1)))
+                if sub_il is not None:
+                    sublayers[kind].add(sub_il)
         for ci, pats in enumerate(patterns):
             matched_layer: Optional[int] = None
             for pat in pats:
                 m = pat.match(name)
                 if m:
-                    matched_layer = int(m.group(1))
+                    matched_layer = _to_edit_layer(int(m.group(1)))
                     break
-            if matched_layer is not None and matched_layer < edit.n_layer:
+            if matched_layer is not None:
                 present_slots.add((matched_layer, ci))
                 if edit.scales[matched_layer, ci] != 0:
                     targets.append((name, matched_layer, ci, float(edit.scales[matched_layer, ci])))
@@ -172,6 +214,10 @@ def find_bake_targets(
                     and mlp_ci is not None
                     and (il, mlp_ci) in present_slots
                 ):
+                    continue
+                # Hybrid stacks: this layer has the other sublayer type only
+                own, other = ("attn", "ffn") if edit.comps[ci] == "attn" else ("ffn", "attn")
+                if ci in present_comps and il not in sublayers[own] and il in sublayers[other]:
                     continue
                 missing.append((il, edit.comps[ci]))
         if missing:

@@ -95,11 +95,14 @@ export const models = [
   { name: "Inkling-2-Mini", base: "thinkingmachines/Inkling-2-Mini", preset: "inkling2_loop", arch: "looped" },
   { name: "Ling-3.2-air", base: "inclusionAI/Ling-3.2-air", preset: "bailingmoe3", arch: "moe" },
   { name: "Hy4-flash", base: "tencent/Hy4-flash", preset: "hy_v4_flash", arch: "sandwich" },
+  { name: "NemoChonk-Nano-95B-A7B-Preview", base: "mistralai/NemoChonk-Nano-95B-A7B-Preview", preset: "nemochonk", arch: "moe", gguf: false },
+  { name: "NemoChonk-Flash-422B-A24B-Preview", base: "mistralai/NemoChonk-Flash-422B-A24B-Preview", preset: "nemochonk", arch: "moe", gguf: false },
+  { name: "Muse-Glimmer-1.5-30B", base: "meta-models/Muse-Glimmer-1.5-30B", preset: "muse-glimmer", arch: "sandwich" },
 ].map((m) => ({
   ...m,
   baseUrl: `${HF}/${m.base}`,
   nativeUrl: `${HF}/mrfakename/${m.name}-abliterated`,
-  ggufUrl: `${HF}/mrfakename/${m.name}-abliterated-GGUF`,
+  ggufUrl: "gguf" in m && !m.gguf ? null : `${HF}/mrfakename/${m.name}-abliterated-GGUF`,
 }));
 
 export const architectures: Record<string, { label: string; note: string }> = {

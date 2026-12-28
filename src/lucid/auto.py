@@ -150,6 +150,10 @@ def infer_prompt_config(template_str: str, base: Optional[PromptConfig] = None) 
     elif "</think:opensource>" in template_str or ("</think{}>" in template_str and ":opensource" in template_str):
         # Hy4 builds its tokens with '</think{}>'.format(':opensource')
         cfg.end_think_token = "</think:opensource>"
+    elif "</mm:think>" in template_str:
+        cfg.end_think_token = "</mm:think>"
+    elif "</ernie:think>" in template_str:
+        cfg.end_think_token = "</ernie:think>"
     elif "[/THINK]" in template_str:
         cfg.end_think_token = "[/THINK]"
     elif "</think>" in template_str:
@@ -210,12 +214,11 @@ def build_auto_config(
 
     b = BUDGET_PRESETS[budget]
     cfg.work_dir = str(work_dir)
-    cfg.directions.basis_spec = "local"
     cfg.search.n_trials = b["n_trials"]
     cfg.search.n_startup_trials = b["n_startup_trials"]
     cfg.search.search_n = b["search_n"]
-    mode_text = str(cfg.prompts.modes)
-    has_think_modes = any(k in mode_text for k in ("enable_thinking", "reasoning_effort", "reasoning"))
+    modes = cfg.prompts.modes
+    has_think_modes = "think" in modes and modes["think"] != modes.get("chat")
     cfg.search.think_n = b["think_n"] if has_think_modes else 0
     cfg.search.search_predict = b["search_predict"]
     cfg.search.think_predict = b["think_predict"]
